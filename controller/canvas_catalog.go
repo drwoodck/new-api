@@ -11,6 +11,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/setting/canvas_setting"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/QuantumNous/new-api/types"
 
@@ -49,7 +50,9 @@ type canvasCatalogWireModel struct {
 	MediaConfig json.RawMessage `json:"media_config,omitempty"`
 
 	// GroupVisible 表示该条目是否在调用者分组的可用模型集里(派生自 abilities,
-	// 不是目录自己的列)。
+	// 不是目录自己的列)。它是**唯一**的分组可见性信号:条目永远全量下发,
+	// 不可见的只是把这一位标成 false —— 画布据此把本地已有的行翻成隐藏并停用
+	// 选型开关(见画布客户端 sync/catalog.rs 的 mark_group_hidden)。
 	//
 	// 为什么是独立字段、而不是复用 Enabled:画布把 Enabled 直接写进本地
 	// models.enabled 列(sync/catalog.rs 的 apply_entry),而那一列**同时**是
@@ -57,11 +60,9 @@ type canvasCatalogWireModel struct {
 	// 无条件覆写(model_repo.rs 的 `enabled = excluded.enabled`)。从目录侧
 	// 写 Enabled 表达「分组不可见」,会在每次同步静默清掉用户的选择。
 	//
-	// 也不能用「从响应里删掉行」来表达:客户端靠「条目还在但 enabled=false」
-	// 区分「已下线」与「已删除」,删行会让这个区分消失。
-	//
-	// 画布当前还不读这个字段 —— serde 忽略未知字段,所以下发它是向后兼容的,
-	// 消费留给后续任务。
+	// 也不能用「从响应里删掉行」来表达:删行会让客户端拿不到「这条已不可见」
+	// 的信号,上一轮同步进来的行会带着旧的 group_visible=true 永远留在下拉里;
+	// 而 payload 为空/大幅缩水还会触发客户端的目录收缩保护,整轮同步被拒。
 	GroupVisible bool `json:"group_visible"`
 
 	// GroupPrice 是已经按调用者分组算好的价格 —— 只下发调用者自己那一个分组的
@@ -220,15 +221,18 @@ func resolveCanvasGroupPrice(remoteID, group string, groupPrices map[string]mode
 
 // toWireModel 把存储格式转成客户端契约格式。
 //
-// groupModels 是调用者分组的可用模型集(nil 表示「不做分组判定」——
-// 取不到有效分组时一律按可见处理,宁可多给也不要把整份目录判成不可见)。
-// group 是调用者的有效分组字符串(空串表示"没有分组信息"),用于算
-// GroupPrice —— 与 groupModels 表达的是同一次"有没有分组信息"判断,
-// 两个参数分开传是因为 GroupVisible 只需要集合、GroupPrice 的计算需要
-// 分组名字符串本身。
-// groupPrices 是调用方按模型预载的分组价格行(本模型的 group → 行,nil 表示
-// 该模型没有预载到任何行)——目录下发循环零逐条点查。
-func toWireModel(m *model.CanvasCatalogModel, groupModels map[string]struct{}, group string, metaDescriptions map[string]string, metaDisplayNames map[string]string, metadataMap map[string]*model.ModelMetadata, groupPrices map[string]model.ModelGroupPrice) canvasCatalogWireModel {
+// grantedModels 是调用者分组在 abilities 里被授权的模型集合(始终非 nil,
+// 无授权时是空集合)。GroupVisible 只由它决定 —— 价格行、全局计费配置都不
+// 参与:价格是「这个分组买这个模型要多少钱」,从来不是「这个分组有没有这个
+// 模型」。
+//
+// catalogProviderVisible 是供应商策略的结果:目录供应商(kungai)对该分组
+// 不可见时,整份目录都要标成不可见。
+//
+// group 是调用者的有效分组字符串,用于算 GroupPrice(空串 = 没有分组信息,
+// 此时不下发价格)。groupPrices 是调用方按模型预载的分组价格行(本模型的
+// group → 行,nil 表示该模型没有预载到任何行)——目录下发循环零逐条点查。
+func toWireModel(m *model.CanvasCatalogModel, grantedModels map[string]struct{}, catalogProviderVisible bool, group string, metaDescriptions map[string]string, metaDisplayNames map[string]string, metadataMap map[string]*model.ModelMetadata, groupPrices map[string]model.ModelGroupPrice) canvasCatalogWireModel {
 	w := canvasCatalogWireModel{
 		RemoteID:      m.RemoteID,
 		DisplayName:   m.DisplayName,
@@ -236,12 +240,11 @@ func toWireModel(m *model.CanvasCatalogModel, groupModels map[string]struct{}, g
 		Enabled:       m.IsEnabled(),
 		Contract:      m.Contract,
 		RequiresVocab: m.RequiresVocab,
-		// nil 集合 = 无分组信息 = 不降级任何条目
-		GroupVisible: groupModels == nil,
-		GroupPrice:   resolveCanvasGroupPrice(m.RemoteID, group, groupPrices),
+		GroupVisible:  false,
+		GroupPrice:    resolveCanvasGroupPrice(m.RemoteID, group, groupPrices),
 	}
-	if groupModels != nil {
-		_, w.GroupVisible = groupModels[m.RemoteID]
+	if catalogProviderVisible {
+		_, w.GroupVisible = grantedModels[m.RemoteID]
 	}
 	// 显示名称统一真源：优先 models 表的 display_name，没有该行或显示名称为空时
 	// 回退目录的 display_name（存量兼容）
@@ -310,35 +313,44 @@ func GetCanvasCatalog(c *gin.Context) {
 	// 与完整 TokenAuth 同一优先级),这里直接读,不重新查库。
 	effectiveGroup := common.GetContextKeyString(c, constant.ContextKeyUsingGroup)
 
-	// groupModels 表示「该分组在 abilities 里配置过哪些模型」:
-	//   - nil:不按 abilities 收窄。取不到有效分组、abilities 查询失败、或该分组
-	//     在 abilities 里一行都没有(例如 内部特惠2 —— 这类分组的模型集合由
-	//     model_group_prices 的价格行本身表达)。
-	//   - 非 nil:该分组确实配置了模型,目录只下发其中的模型。
+	// grantedModels 是「该分组在 abilities 里被授权的模型集合」—— 唯一的授权源。
 	//
-	// 查询失败仍然落 nil(fail-open):一次瞬时 DB 故障不该让整份目录变空,
-	// 此时还有下面的价格过滤兜底。
-	var groupModels map[string]struct{}
-	if effectiveGroup != "" {
-		// 无缓存的直接 DB 查询,但 abilities 复合主键以 Group 为首列,
-		// distinct 模型集合很小,目录端点当前调用量级下可接受。
+	// 这里刻意没有任何 fail-open 分支:取不到分组、查询失败、查出来为空,一律按
+	// 「没有授权」处理。2026-11-30 之前,空结果被当成「分组配置漏了」而把整份
+	// 目录标记成可见,直接导致「新建分组还没在渠道里授权,用户却能看到全网模型」;
+	// 一次瞬时 DB 故障同样会把整份目录放大给所有人。可见性判断的正确失败方向是
+	// 「看不到」,不是「全给」—— 少给只会让用户少一个模型,多给是越权。
+	var grantedModels map[string]struct{}
+	if effectiveGroup == "" {
+		common.SysError("画布目录请求缺少有效分组,本次按无授权下发")
+		grantedModels = map[string]struct{}{}
+	} else {
 		enabled, err := model.GetGroupEnabledModels(effectiveGroup)
-		switch {
-		case err != nil:
+		if err != nil {
 			common.SysError(fmt.Sprintf(
-				"读取分组 %s 的可用模型失败,本次目录不按 abilities 收窄: %v", effectiveGroup, err))
-		case len(enabled) == 0:
-			common.SysLog(fmt.Sprintf(
-				"分组 %s 在 abilities 里没有任何启用模型,本次目录按分组价格表判定分组模型", effectiveGroup))
-		default:
-			groupModels = make(map[string]struct{}, len(enabled))
+				"读取分组 %s 的可用模型失败,本次按无授权下发: %v", effectiveGroup, err))
+			grantedModels = map[string]struct{}{}
+		} else {
+			grantedModels = make(map[string]struct{}, len(enabled))
 			for _, name := range enabled {
-				groupModels[name] = struct{}{}
+				grantedModels[name] = struct{}{}
 			}
 		}
 	}
 
+	// 供应商可见性策略(按分组配置):与模型授权正交。
+	//
+	// 目录供应商(kungai)被该分组禁止时,整份目录都不可见 —— 客户端据此隐藏
+	// 这家供应商以及挂在它下面的模型;其它供应商是客户端本地预置的,服务端
+	// 只能下发策略、由客户端执行(见 setting/canvas_setting)。
+	providerPolicy := canvas_setting.GetGroupProviderPolicy(effectiveGroup)
+	catalogProviderVisible := providerPolicy.Allows(canvas_setting.CanvasCatalogProviderID)
+
 	// 模型层不参与分组过滤 —— 可见性在下面的 wire 转换里作为独立字段附加。
+	//
+	// 所有目录条目都会下发,不可见条目只带 group_visible=false:客户端据此把
+	// 本地已有的行翻成隐藏(并自动停用选型开关),既不会残留上一轮的旧模型,
+	// 也不会因为「payload 为空/大幅缩水」触发客户端的目录收缩保护。
 	rows, version, err := model.GetCanvasCatalog()
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"success": false, "message": err.Error()})
@@ -346,28 +358,19 @@ func GetCanvasCatalog(c *gin.Context) {
 	}
 
 	// 预载全部分组价格行(分别定价模式的逐分组价),目录下发循环零逐条点查。
-	// 查询失败时不再把「查不到价」当成「没配价」——那样会把整份目录判成未定价、
-	// 让所有客户端的模型列表变空。这时按 fail-open 跳过价格过滤并记 SysError。
+	// 查询失败只影响价格字段(按未配置处理),不影响可见性 —— 可见性只看
+	// abilities 授权,价格行永远不能把模型「送给」一个没有授权的分组。
 	allGroupPrices, err := model.GetAllModelGroupPrices()
-	priceFilterAvailable := true
 	if err != nil {
-		common.SysError(fmt.Sprintf("读取分组价格失败,本次目录不按价格收窄: %v", err))
+		common.SysError(fmt.Sprintf("读取分组价格失败,本次目录价格按未配置处理: %v", err))
 		allGroupPrices = map[string]map[string]model.ModelGroupPrice{}
-		priceFilterAvailable = false
-	}
-
-	// 目录下发范围(用户要求):只给「调用者所在分组」且「该分组配过价」的模型。
-	// 其余模型整条不下发 —— 画布侧拿不到条目,也就不会把它们同步进本地模型表。
-	delivered := rows
-	if effectiveGroup != "" && priceFilterAvailable {
-		delivered = filterCatalogForGroup(rows, effectiveGroup, groupModels, allGroupPrices)
 	}
 
 	// 批量取 models 表说明和显示名称;查询失败按 fail-open 处理(回退目录存量文字),
-	// 不让一次 meta 查询故障弄垮整份目录 —— 与分组可见性的 fail-open 同原则。
-	remoteIDs := make([]string, 0, len(delivered))
-	for i := range delivered {
-		remoteIDs = append(remoteIDs, delivered[i].RemoteID)
+	// 不让一次 meta 查询故障弄垮整份目录。
+	remoteIDs := make([]string, 0, len(rows))
+	for i := range rows {
+		remoteIDs = append(remoteIDs, rows[i].RemoteID)
 	}
 	metaDescriptions, err := model.GetModelMetaDescriptionMap(remoteIDs)
 	if err != nil {
@@ -380,7 +383,7 @@ func GetCanvasCatalog(c *gin.Context) {
 		metaDisplayNames = map[string]string{}
 	}
 
-	// 预载元数据(只下发范围内的模型)
+	// 预载元数据
 	metadataMap, err := model.GetModelMetadataMap(remoteIDs)
 	if err != nil {
 		// Fail-open: 查询失败按空 map 处理，不影响目录下发
@@ -393,15 +396,25 @@ func GetCanvasCatalog(c *gin.Context) {
 		baseURL = "https://your-relay.com"
 	}
 
-	models := make([]canvasCatalogWireModel, 0, len(delivered))
-	for i := range delivered {
-		models = append(models, toWireModel(&delivered[i], groupModels, effectiveGroup, metaDescriptions, metaDisplayNames, metadataMap, allGroupPrices[delivered[i].RemoteID]))
+	models := make([]canvasCatalogWireModel, 0, len(rows))
+	for i := range rows {
+		models = append(models, toWireModel(
+			&rows[i], grantedModels, catalogProviderVisible, effectiveGroup,
+			metaDescriptions, metaDisplayNames, metadataMap,
+			allGroupPrices[rows[i].RemoteID],
+		))
 	}
 
 	response := gin.H{
 		"catalog_version": version,
 		"min_client":      "0.1.17",
 		"schema_vocab":    1,
+		// 调用者的有效分组:客户端用来判断「分组是否变了」—— 变了就必须
+		// 忽略本地缓存、按本轮 payload 重新对账可见性。
+		"group": effectiveGroup,
+		// 该分组的供应商可见性策略。服务端只下发声明,客户端负责执行
+		// (本地预置供应商不在服务端的数据里,服务端无从替它过滤)。
+		"provider_policy": providerPolicy,
 		"provider": gin.H{
 			"base_url": baseURL,
 			"kind":     "openai_compatible",
@@ -462,40 +475,11 @@ func etagMatchesWeak(ifNoneMatch, etag string) bool {
 	return false
 }
 
-// filterCatalogForGroup 按「调用者所在分组 + 该分组可计费」收窄目录。
+// filterCatalogForGroup 已删除(2026-11-30)。
 //
-// 两条规则来自同一个要求:画布用户只应该同步到自己在用的分组、且自己分组
-// 配过价的模型;其余模型整条不下发。
+// 旧实现把「该分组在 abilities 里一行都没有」解释成「分组模型集合由价格行
+// 表达」,于是给某个分组配过价的模型会绕过渠道授权直接对用户可见 —— 新建的
+// 外部vip3 没有任何渠道授权,却因为配置了 31 个模型的分组价而看到了全部模型。
 //
-//  1. 分组模型集合:该分组在 abilities 里配置过模型时(groupModels != nil),
-//     模型必须在集合里 —— abilities 是分组可用性的权威。该分组在 abilities
-//     里一行都没有时(如 内部特惠2,只配了价格表),分组模型集合由**该分组的
-//     价格行**表达:统一模式的模型虽然全局有价,但没有任何"这个分组有它"的
-//     信号,不能凭空出现在这个分组的目录里。
-//  2. 「有没有价」必须与计费路径同口径,复用 hasBillingConfigForUser:
-//     开了分组分别定价的模型看分组价格行,统一模式的模型看全局 ratio_setting。
-//     只查分组价格表会把统一模式模型(如对话模型)整批判成"没价"——它们没有
-//     分组价格行,于是从画布目录里消失,而直接调用其实又是通的。
-//
-// group 为空(取不到有效分组)时由调用方跳过本函数,保持 fail-open。
-func filterCatalogForGroup(rows []model.CanvasCatalogModel, group string, groupModels map[string]struct{}, allGroupPrices map[string]map[string]model.ModelGroupPrice) []model.CanvasCatalogModel {
-	groupList := []string{group}
-	loadGroupPrices := func() map[string]map[string]model.ModelGroupPrice { return allGroupPrices }
-	delivered := make([]model.CanvasCatalogModel, 0, len(rows))
-	for i := range rows {
-		remoteID := rows[i].RemoteID
-		if groupModels != nil {
-			if _, ok := groupModels[remoteID]; !ok {
-				continue
-			}
-		} else if _, ok := allGroupPrices[remoteID][group]; !ok {
-			// 分组没有 abilities 行时,价格行本身就是「这个分组有哪些模型」的依据。
-			continue
-		}
-		if !hasBillingConfigForUser(remoteID, groupList, loadGroupPrices) {
-			continue
-		}
-		delivered = append(delivered, rows[i])
-	}
-	return delivered
-}
+// 现在的口径:授权只认 abilities(见 GetCanvasCatalog 的 grantedModels),
+// 价格只参与算价与展示;目录条目全量下发、可见性用 group_visible 标记表达。

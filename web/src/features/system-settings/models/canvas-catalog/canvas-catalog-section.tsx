@@ -44,6 +44,7 @@ import {
 import { ModelMetadataPanel } from '../model-metadata/model-metadata-panel'
 import { getCanvasCatalogModel } from './api'
 import { CanvasCatalogFormDialog } from './components/canvas-catalog-form-dialog'
+import { GroupProviderPolicyPanel } from './components/group-provider-policy-panel'
 import {
   CanvasCatalogOverviewTable,
   formatOverviewStatus,
@@ -145,7 +146,7 @@ export function CanvasCatalogSection() {
   // 'notices' 是单独一页(画布分组通知管理),与目录/参数表无关,导出与
   // 新增条目按钮在那页要收起来。
   const [activeTab, setActiveTab] = useState<
-    'configured' | 'unconfigured' | 'metadata' | 'notices'
+    'configured' | 'unconfigured' | 'metadata' | 'notices' | 'providers'
   >('configured')
 
   // Handle URL prefill parameter from model metadata page
@@ -157,9 +158,11 @@ export function CanvasCatalogSection() {
       if (row) {
         if (row.catalog_id) {
           // Model already exists in canvas_catalog, edit it
+          // eslint-disable-next-line react-hooks/set-state-in-effect
           setEditingId(row.catalog_id)
         } else {
           // Model not in canvas_catalog, create with prefill
+          // eslint-disable-next-line react-hooks/set-state-in-effect
           setPrefillRemoteId(prefill)
         }
         setDialogOpen(true)
@@ -368,7 +371,12 @@ export function CanvasCatalogSection() {
         value={activeTab}
         onValueChange={(value) =>
           setActiveTab(
-            value as 'configured' | 'unconfigured' | 'metadata' | 'notices'
+            value as
+              | 'configured'
+              | 'unconfigured'
+              | 'metadata'
+              | 'notices'
+              | 'providers'
           )
         }
         className='flex min-h-0 flex-1 flex-col space-y-3'
@@ -392,6 +400,8 @@ export function CanvasCatalogSection() {
             {/* 分组通知跟目录/参数表都不是一回事:它不发模型,只给用户发消息。
                 放同一页是因为入口位置就这么定的 —— 配画布相关的东西集中在一处。 */}
             <TabsTrigger value='notices'>{t('画布通知')}</TabsTrigger>
+            {/* 分组供应商可见性:哪些供应商对哪些分组可见。 */}
+            <TabsTrigger value='providers'>{t('分组供应商')}</TabsTrigger>
           </TabsList>
           {(activeTab === 'configured' || activeTab === 'unconfigured') && (
             <div className='flex items-center gap-2'>
@@ -566,6 +576,15 @@ export function CanvasCatalogSection() {
           className='min-h-0 flex-1 space-y-3 overflow-auto'
         >
           <CanvasNoticesPanel />
+        </TabsContent>
+
+        {/* 分组供应商可见性:与目录条目正交 —— 目录决定「有哪些模型」,
+            这一页决定「哪些供应商对哪些分组露出来」。 */}
+        <TabsContent
+          value='providers'
+          className='min-h-0 flex-1 space-y-3 overflow-auto'
+        >
+          <GroupProviderPolicyPanel />
         </TabsContent>
       </Tabs>
 

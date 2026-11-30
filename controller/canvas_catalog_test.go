@@ -1,11 +1,11 @@
 package controller
 
 import (
-	"strings"
-	"fmt"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/QuantumNous/new-api/model"
@@ -25,11 +25,20 @@ import (
 func boolPtr(b bool) *bool { return &b }
 
 type catalogResponse struct {
-	CatalogVersion int                       `json:"catalog_version"`
-	MinClient      string                    `json:"min_client"`
-	SchemaVocab    int                       `json:"schema_vocab"`
-	Provider       map[string]interface{}    `json:"provider"`
-	Models         []canvasCatalogWireModel  `json:"models"`
+	CatalogVersion int    `json:"catalog_version"`
+	MinClient      string `json:"min_client"`
+	SchemaVocab    int    `json:"schema_vocab"`
+	// 调用者的有效分组与供应商可见性策略(2026-11-30 起下发)
+	Group          string                   `json:"group"`
+	ProviderPolicy catalogProviderPolicy    `json:"provider_policy"`
+	Provider       map[string]interface{}   `json:"provider"`
+	Models         []canvasCatalogWireModel `json:"models"`
+}
+
+// catalogProviderPolicy 对应画布目录响应里的 provider_policy 字段。
+type catalogProviderPolicy struct {
+	Mode      string   `json:"mode"`
+	Providers []string `json:"providers"`
 }
 
 func setupCatalogTestDB(t *testing.T) *gin.Engine {
@@ -159,12 +168,12 @@ func TestGetCatalogWithModels(t *testing.T) {
 
 	// Insert a test model
 	model.DB.Create(&model.CanvasCatalogModel{
-		RemoteID:    "test-model-1",
-		DisplayName: "Test Model 1",
+		RemoteID:     "test-model-1",
+		DisplayName:  "Test Model 1",
 		Capabilities: "text,chat",
-		Enabled:     boolPtr(true),
-		Contract:    "standard",
-		SortOrder:   0,
+		Enabled:      boolPtr(true),
+		Contract:     "standard",
+		SortOrder:    0,
 	})
 
 	w := httptest.NewRecorder()
@@ -189,17 +198,17 @@ func TestGetCatalogWireFormatContract(t *testing.T) {
 
 	model.DB.Create(&model.CanvasCatalogModel{
 		RemoteID: "video-a", DisplayName: "Video A",
-		Capabilities: "video_gen,image_gen",
-		Enabled:      boolPtr(true),
-		Contract:     "relay_video_async_v1",
-		ParamSchema:  `{"prompt":{"type":"string"},"duration":{"type":"integer"}}`,
+		Capabilities:  "video_gen,image_gen",
+		Enabled:       boolPtr(true),
+		Contract:      "relay_video_async_v1",
+		ParamSchema:   `{"prompt":{"type":"string"},"duration":{"type":"integer"}}`,
 		RequiresVocab: 1,
 	})
 	model.DB.Create(&model.CanvasCatalogModel{
 		RemoteID: "video-b", DisplayName: "Video B",
-		Capabilities: `["video_gen"]`, // JSON 数组写法也要兼容
-		Enabled:      boolPtr(false),           // 停用条目必须仍出现在响应中
-		Contract:     "relay_video_async_v1",
+		Capabilities:   `["video_gen"]`, // JSON 数组写法也要兼容
+		Enabled:        boolPtr(false),  // 停用条目必须仍出现在响应中
+		Contract:       "relay_video_async_v1",
 		SchemaOverride: `{"endpoint_path":"/v1/videos"}`,
 		ParamSchema:    `not-valid-json`, // 非法 JSON → null,不能弄垮响应
 		RequiresVocab:  1,

@@ -8,6 +8,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/setting"
+	"github.com/QuantumNous/new-api/setting/canvas_setting"
 	"github.com/QuantumNous/new-api/setting/config"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/QuantumNous/new-api/setting/performance_setting"
@@ -136,6 +137,9 @@ func InitOptionMap() {
 	common.OptionMap["AutoGroups"] = setting.AutoGroups2JsonString()
 	common.OptionMap["DefaultUseAutoGroup"] = strconv.FormatBool(setting.DefaultUseAutoGroup)
 	common.OptionMap["MaxTokenAutoGroups"] = strconv.Itoa(setting.GetMaxTokenAutoGroups())
+	// 画布分组的供应商可见性策略:按分组声明「全部可见 / 只允许这些 / 排除这些」,
+	// 由 /api/canvas/catalog 下发给画布客户端执行。默认空 = 全部可见。
+	common.OptionMap["CanvasGroupProviderPolicy"] = canvas_setting.GroupProviderPolicies2JSONString()
 	common.OptionMap["PayMethods"] = operation_setting.PayMethods2JsonString()
 	common.OptionMap["GitHubClientId"] = ""
 	common.OptionMap["GitHubClientSecret"] = ""
@@ -237,6 +241,9 @@ func validateOptionValue(key string, value string) error {
 	}
 	if key == "OnboardingIgnoredModels" {
 		return validateIgnoredModelsJSON(value)
+	}
+	if key == "CanvasGroupProviderPolicy" {
+		return canvas_setting.ValidateGroupProviderPoliciesJSON(value)
 	}
 	return nil
 }
@@ -595,6 +602,8 @@ func updateOptionMap(key string, value string) (err error) {
 		common.DataExportInterval, _ = strconv.Atoi(value)
 	case "DataExportDefaultTime":
 		common.DataExportDefaultTime = value
+	case "CanvasGroupProviderPolicy":
+		err = canvas_setting.UpdateGroupProviderPoliciesByJSONString(value)
 	case "ModelRatio":
 		err = ratio_setting.UpdateModelRatioByJSONString(value)
 	case "GroupRatio":

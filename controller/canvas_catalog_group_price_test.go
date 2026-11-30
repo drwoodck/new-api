@@ -177,11 +177,13 @@ func TestGetCanvasCatalogSeparateModeOnlyReturnsCallersOwnGroupPrice(t *testing.
 }
 
 // TestGetCanvasCatalogSeparateModeUnconfiguredGroupIsNotDelivered 分别定价模式下,
-// 调用者的分组没有配置价格时,该模型**整条不下发**。
+// 调用者的分组没有配置价格时,该条目仍然下发(目录全量下发),
+// 但 group_visible=false 且 group_price=nil —— 画布据此既不显示它、也不会
+// 把它当成免费模型。
 //
-// 旧契约是"下发条目 + group_price=nil",但那样画布会把一个自己分组根本计不了价
-// 的模型同步进本地模型表 —— 正是本次要禁止的。(group_price=nil 不能是 0 的
-// 规则仍由 TestGetCanvasCatalogNoGroupContextGroupPriceIsNil 覆盖。)
+// 2026-11-30 起「不可见」不再用「整条不下发」表达:删行会让客户端拿不到
+// 可见性信号,上一轮同步进来的行会一直留着,payload 缩水还会触发客户端的
+// 目录收缩保护。可见性统一走 group_visible 标记。
 func TestGetCanvasCatalogSeparateModeUnconfiguredGroupIsNotDelivered(t *testing.T) {
 	router := setupCatalogGroupPriceTestDB(t, "default")
 
@@ -199,12 +201,15 @@ func TestGetCanvasCatalogSeparateModeUnconfiguredGroupIsNotDelivered(t *testing.
 	model.DB.Create(&model.Ability{Group: "default", Model: "separate-catalog-model-2", ChannelId: 1, Enabled: true})
 
 	resp := fetchCanvasCatalog(t, router)
-	require.Empty(t, resp.Models, "没配置价格的分组不能下发该模型")
+	require.Len(t, resp.Models, 1)
+	assert.False(t, resp.Models[0].GroupVisible, "该分组没有配置价格,不能展示为可用")
+	assert.Nil(t, resp.Models[0].GroupPrice, "没有价格行时不能下发 0")
 }
 
 // TestGetCanvasCatalogNoGroupContextGroupPriceIsNil 取不到有效分组时
-// (fail-open,与 GroupVisible 同一原则)group_price 必须是 nil,不能是 0 ——
-// 0 会被画布当"免费"处理并放过余额闸门。
+// group_price 必须是 nil(不能是 0 —— 0 会被画布当"免费"放过余额闸门),
+// 且 group_visible 必须为 false:没有分组信息就没有授权,不能 fail-open
+// 成「全部可见」。
 func TestGetCanvasCatalogNoGroupContextGroupPriceIsNil(t *testing.T) {
 	router := setupCatalogGroupPriceTestDB(t, "")
 
@@ -216,7 +221,7 @@ func TestGetCanvasCatalogNoGroupContextGroupPriceIsNil(t *testing.T) {
 	resp := fetchCanvasCatalog(t, router)
 	require.Len(t, resp.Models, 1)
 	assert.Nil(t, resp.Models[0].GroupPrice, "无分组信息时必须 fail-open 为 nil,不能是 0")
-	assert.True(t, resp.Models[0].GroupVisible, "无分组信息时按可见处理(同一 fail-open 原则)")
+	assert.False(t, resp.Models[0].GroupVisible, "没有分组信息就没有授权,不能按可见处理")
 }
 
 // TestGetCanvasCatalogSeparateModeRowScalarOverGlobalSecondPrice 锁住分别定价
