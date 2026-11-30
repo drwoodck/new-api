@@ -3,12 +3,21 @@ package canvas_setting
 import (
 	"errors"
 	"fmt"
+	"regexp"
 	"sort"
 	"strings"
 	"sync"
 
 	"github.com/QuantumNous/new-api/common"
 )
+
+// providerIDPattern 约束供应商 id 的形态。
+//
+// 只允许字母/数字开头、后续字母数字与 . _ -:画布客户端的内置 id 都是这个形态
+// (builtin-kungai、builtin-jinlin-seedance25、sslip-seedance-2-5-480p)。
+// 这条校验挡的是「手填时混进中文、空格、逗号」这类必然不生效的值 —— 未在
+// 内置清单里的自定义 id 仍然允许(客户端可以自建供应商)。
+var providerIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
 
 // CanvasCatalogProviderID 是画布客户端里承载远程模型目录的供应商 id。
 //
@@ -150,6 +159,10 @@ func normalizeGroupProviderPolicy(policy GroupProviderPolicy) (GroupProviderPoli
 		id := strings.TrimSpace(provider)
 		if id == "" {
 			continue
+		}
+		if !providerIDPattern.MatchString(id) {
+			return GroupProviderPolicy{}, fmt.Errorf(
+				"供应商 id %q 不合法:只允许字母、数字与 . _ -,且不超过 64 个字符", id)
 		}
 		if _, ok := seen[id]; ok {
 			continue

@@ -26,6 +26,10 @@ func TestGetCanvasCatalogMetaAdmin(t *testing.T) {
 		Data    struct {
 			SupportedContracts   []string          `json:"supported_contracts"`
 			CapabilityToContract map[string]string `json:"capability_to_contract"`
+			Providers            []struct {
+				ID   string `json:"id"`
+				Name string `json:"name"`
+			} `json:"providers"`
 		} `json:"data"`
 	}
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
@@ -34,4 +38,14 @@ func TestGetCanvasCatalogMetaAdmin(t *testing.T) {
 	assert.Contains(t, resp.Data.SupportedContracts, "relay_image_async_v1")
 	assert.Equal(t, "relay_video_async_v1", resp.Data.CapabilityToContract["video_gen"])
 	assert.Equal(t, "relay_image_async_v1", resp.Data.CapabilityToContract["image_gen"])
+
+	// 「分组供应商」表单单靠这份清单做勾选:缺了它,管理端又得手填
+	// builtin-jinlin-seedance25 这种 id,拼错即静默失效。
+	byID := make(map[string]string, len(resp.Data.Providers))
+	for _, provider := range resp.Data.Providers {
+		byID[provider.ID] = provider.Name
+	}
+	assert.Equal(t, "练功堂", byID["builtin-kungai"])
+	assert.Equal(t, "Paipu", byID["builtin-paipu"])
+	assert.NotEmpty(t, resp.Data.Providers)
 }

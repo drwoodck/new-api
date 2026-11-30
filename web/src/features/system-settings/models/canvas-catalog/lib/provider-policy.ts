@@ -48,39 +48,50 @@ export type GroupProviderPolicyRow = {
 /** 画布客户端里承载远程目录的供应商 id(与服务端 catalog provider id 一致)。 */
 export const CATALOG_PROVIDER_ID = 'builtin-kungai'
 
-/**
- * 画布客户端预置供应商 id 的建议清单。
- *
- * 这些 id 来自画布客户端的 profiles/providers/*.toml(id = builtin-<文件名>)。
- * 这里只用于输入提示(datalist),不是白名单 —— 运营方可以填任意 id,新增
- * 预置供应商时也不会被这份清单挡住。
- */
-export const PRESET_PROVIDER_IDS = [
-  CATALOG_PROVIDER_ID,
-  'builtin-paipu',
-  'builtin-rightcode',
-  'builtin-apilio',
-  'builtin-bandianwa',
-  'builtin-cangyuansuanli',
-  'builtin-cangyuansuanli_image',
-  'builtin-comfly',
-  'builtin-fdai',
-  'builtin-geeknow',
-  'builtin-jinlin_sd_limited',
-  'builtin-jinlin_sd_stable',
-  'builtin-jinlin_seedance25',
-  'builtin-jukeai',
-  'builtin-megabyai',
-  'builtin-omegaai',
-  'builtin-packyapi',
-  'builtin-sora2u',
-  'builtin-sslip',
-  'builtin-xiaopei',
-  'builtin-yijiarj',
-  'builtin-yunwu',
-  'builtin-zhi168',
-]
+/** 画布客户端内置供应商(服务端 /api/canvas/admin/meta 下发)。 */
+export type CanvasProviderOption = {
+  id: string
+  name: string
+}
 
+/**
+ * 供应商 id 的合法形态,与服务端 canvas_setting.providerIDPattern 一致。
+ *
+ * 这条规则挡的是「把中文名/空格/逗号填进 id」这类必然不生效的值;
+ * 合法但不在内置清单里的自定义 id 仍然允许。
+ */
+export const PROVIDER_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/
+
+/** 下拉与 chip 上显示的文案:中文名 + id,避免只看到名字分不清是哪一家。 */
+export function providerOptionLabel(option: CanvasProviderOption): string {
+  return option.name ? `${option.name}（${option.id}）` : option.id
+}
+
+/**
+ * 找出策略里出现、但不在内置清单中的供应商 id。
+ *
+ * 不阻断保存:画布客户端允许用户自建供应商(id 由客户端生成),这些 id
+ * 服务端不可能预知。这里只用来给管理员一个「可能拼错了」的提示 ——
+ * 拼错的 id 永远不会被客户端任何一家供应商命中,策略会静默失效。
+ */
+export function unknownProviderIDs(
+  rows: readonly GroupProviderPolicyRow[],
+  known: readonly CanvasProviderOption[]
+): string[] {
+  const knownSet = new Set(known.map((option) => option.id))
+  const seen = new Set<string>()
+  const out: string[] = []
+  for (const row of rows) {
+    if (row.mode === 'all') continue
+    for (const id of row.providers) {
+      const trimmed = id.trim()
+      if (!trimmed || knownSet.has(trimmed) || seen.has(trimmed)) continue
+      seen.add(trimmed)
+      out.push(trimmed)
+    }
+  }
+  return out.sort()
+}
 /** 去空、去重并按字典序排序:与服务端归一化一致,往返不会产生无意义 diff。 */
 export function normalizeProviderIDs(values: readonly string[]): string[] {
   const seen = new Set<string>()
@@ -184,8 +195,15 @@ export function validateGroupProviderPolicyRows(
     if (!group) return '分组名不能为空'
     if (seen.has(group)) return '分组名重复'
     seen.add(group)
-    if (row.mode !== 'all' && normalizeProviderIDs(row.providers).length === 0) {
-      return '选择「只允许」或「排除」时,必须填写至少一个供应商 ID'
+    if (row.mode === 'all') continue
+    const providers = normalizeProviderIDs(row.providers)
+    if (providers.length === 0) {
+      return '选择「只允许」或「排除」时,必须勾选或填写至少一个供应商'
+    }
+    for (const id of providers) {
+      if (!PROVIDER_ID_PATTERN.test(id)) {
+        return `供应商 ID 不合法: ${id}(只允许字母、数字与 . _ -,且不超过 64 个字符)`
+      }
     }
   }
   return null

@@ -22,6 +22,7 @@ import { useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
+import { MultiSelect } from '@/components/multi-select'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import {
@@ -32,10 +33,12 @@ import { api } from '@/lib/api'
 
 import { getSystemOptions } from '../../../api'
 import { useUpdateOption } from '../../../hooks/use-update-option'
+import { useCanvasCatalogMeta } from '../hooks/use-canvas-catalog'
 import {
   parseGroupProviderPolicy,
-  PRESET_PROVIDER_IDS,
+  providerOptionLabel,
   serializeGroupProviderPolicy,
+  unknownProviderIDs,
   validateGroupProviderPolicyRows,
   type GroupProviderPolicyRow,
   type ProviderPolicyMode,
@@ -43,7 +46,6 @@ import {
 
 const OPTION_KEY = 'CanvasGroupProviderPolicy'
 const GROUP_DATALIST_ID = 'canvas-policy-groups'
-const PROVIDER_DATALIST_ID = 'canvas-policy-providers'
 
 /** 编辑期的行身份:分组名可以一边输入一边重复/为空,不能拿来当 React key。 */
 type DraftRow = GroupProviderPolicyRow & { rowKey: string }
@@ -58,9 +60,10 @@ function toDraftRow(row: GroupProviderPolicyRow): DraftRow {
 /**
  * 画布「分组供应商可见性」配置面板。
  *
- * 一个分组一行:全部可见 / 只允许以下 / 排除以下。策略随 /api/canvas/catalog
- * 下发给画布客户端,由客户端据此过滤「供应商管理页」与「模型选择列表」里的
- * 供应商(客户端本地预置的供应商不在服务端数据里,只能由客户端执行)。
+ * 一个分组一行:全部可见 / 只允许以下 / 排除以下。供应商从服务端下发的内置
+ * 清单里勾选(带中文名),不要手填 id —— builtin-jinlin-seedance25 这种字符串
+ * 拼错一个字符,策略就会静默失效。清单里没有的自定义供应商仍可手动添加
+ * (输入后回车),但会以「未识别」提示,便于发现拼写错误。
  *
  * 只改 option,不碰目录条目本身:模型能不能用仍然由渠道分组授权(abilities)
  * 决定,这里只决定「这家供应商对这群用户是否露出来」。
@@ -89,6 +92,10 @@ export function GroupProviderPolicyPanel() {
     staleTime: 60 * 1000,
   })
 
+  // 内置供应商清单由服务端下发(与画布客户端 profiles/providers/*.toml 同源),
+  // 前端不再自己维护一份 —— 那份清单之前就因为「按文件名猜 id」而写错过。
+  const { data: meta } = useCanvasCatalogMeta(true)
+
   const optionValue = useMemo(() => {
     const options = optionsData?.data
     if (!Array.isArray(options)) return ''
@@ -101,11 +108,29 @@ export function GroupProviderPolicyPanel() {
   )
   const rows = draft ?? savedRows
   const groups = groupsData ?? []
+  // 稳定引用:meta 未变时不能让 knownProviders 每次渲染都换新数组,否则下面的
+  // useMemo 每轮都重算(react-hooks/exhaustive-deps 也会报错)。
+  const knownProviders = useMemo(() => meta?.providers ?? [], [meta])
+
+  const providerOptions = useMemo(
+    () =>
+      knownProviders.map((provider) => ({
+        value: provider.id,
+        label: providerOptionLabel(provider),
+      })),
+    [knownProviders]
+  )
+
+  const unknownIDs = useMemo(
+    () =>
+      knownProviders.length > 0
+        ? unknownProviderIDs(rows, knownProviders)
+        : [],
+    [rows, knownProviders]
+  )
 
   const updateRow = (index: number, patch: Partial<GroupProviderPolicyRow>) => {
-    setDraft(
-      rows.map((row, i) => (i === index ? { ...row, ...patch } : row))
-    )
+    setDraft(rows.map((row, i) => (i === index ? { ...row, ...patch } : row)))
   }
 
   const handleSave = () => {
@@ -124,7 +149,7 @@ export function GroupProviderPolicyPanel() {
     <div className='space-y-3'>
       <p className='text-muted-foreground text-sm'>
         {t(
-          '按分组控制画布可见的供应商:可只保留某一家(例如只留练功堂 kungai)、全部可见、或排除某一家。策略随目录下发,客户端据此过滤「供应商管理页」与「模型选择列表」。未配置的分组默认全部可见。'
+          '按分组控制画布可见的供应商:可只保留某一家(例如只留练功堂 kungai)、全部可见、或排除某一家。供应商从下拉清单勾选即可;策略随目录下发,客户端据此过滤「供应商管理页」与「模型选择列表」。未配置的分组默认全部可见。'
         )}
       </p>
 
@@ -137,7 +162,7 @@ export function GroupProviderPolicyPanel() {
                 {t('可见性')}
               </th>
               <th className='px-3 py-2 text-left font-medium'>
-                {t('供应商 ID')}
+                {t('供应商')}
               </th>
               <th className='w-12 px-3 py-2' />
             </tr>
@@ -155,7 +180,7 @@ export function GroupProviderPolicyPanel() {
             ) : (
               rows.map((row, index) => (
                 <tr key={row.rowKey} className='border-t'>
-                  <td className='px-3 py-2'>
+                  <td className='px-3 py-2 align-top'>
                     <Input
                       list={GROUP_DATALIST_ID}
                       value={row.group}
@@ -165,7 +190,7 @@ export function GroupProviderPolicyPanel() {
                       }
                     />
                   </td>
-                  <td className='px-3 py-2'>
+                  <td className='px-3 py-2 align-top'>
                     <NativeSelect
                       size='sm'
                       value={row.mode}
@@ -187,23 +212,31 @@ export function GroupProviderPolicyPanel() {
                       </NativeSelectOption>
                     </NativeSelect>
                   </td>
-                  <td className='px-3 py-2'>
-                    <Input
-                      list={PROVIDER_DATALIST_ID}
-                      value={row.providers.join(', ')}
-                      disabled={row.mode === 'all'}
-                      placeholder={t('逗号分隔,例如 builtin-kungai')}
-                      onChange={(event) =>
-                        updateRow(index, {
-                          providers: event.target.value
-                            .split(',')
-                            .map((item) => item.trim())
-                            .filter(Boolean),
-                        })
+                  <td className='min-w-[18rem] px-3 py-2 align-top'>
+                    <MultiSelect
+                      options={providerOptions}
+                      selected={row.providers}
+                      onChange={(values) =>
+                        updateRow(index, { providers: values })
                       }
+                      disabled={row.mode === 'all'}
+                      allowCreate
+                      createLabel='使用自定义供应商 ID "{{value}}"'
+                      placeholder={
+                        row.mode === 'all'
+                          ? t('全部可见,无需选择')
+                          : t('搜索并勾选供应商')
+                      }
+                      emptyText={t('没有匹配的供应商')}
+                      maxVisibleChips={4}
                     />
+                    {row.mode === 'all' ? null : (
+                      <p className='text-muted-foreground mt-1 text-xs'>
+                        {t('下拉里勾选中文名即可,不用记 ID')}
+                      </p>
+                    )}
                   </td>
-                  <td className='px-3 py-2 text-right'>
+                  <td className='px-3 py-2 text-right align-top'>
                     <Button
                       size='icon'
                       variant='ghost'
@@ -227,18 +260,38 @@ export function GroupProviderPolicyPanel() {
           <option key={group} value={group} />
         ))}
       </datalist>
-      <datalist id={PROVIDER_DATALIST_ID}>
-        {PRESET_PROVIDER_IDS.map((id) => (
-          <option key={id} value={id} />
-        ))}
-      </datalist>
+
+      {knownProviders.length === 0 ? (
+        <p className='text-muted-foreground text-xs'>
+          {t(
+            '供应商清单加载失败,可直接输入供应商 ID(字母、数字与 . _ -)。'
+          )}
+        </p>
+      ) : null}
+
+      {unknownIDs.length > 0 ? (
+        <p className='text-xs text-amber-600 dark:text-amber-500'>
+          {t(
+            '未识别的供应商 ID(可能是客户端自建供应商,也可能是拼写错误):'
+          )}{' '}
+          {unknownIDs.join(', ')}
+        </p>
+      ) : null}
 
       <div className='flex items-center gap-2'>
         <Button
           size='sm'
           variant='outline'
           onClick={() =>
-            setDraft([...rows, { group: '', mode: 'all', providers: [], rowKey: `new-${rowSequence++}` }])
+            setDraft([
+              ...rows,
+              {
+                group: '',
+                mode: 'all',
+                providers: [],
+                rowKey: `new-${rowSequence++}`,
+              },
+            ])
           }
         >
           <Plus className='mr-1.5 h-4 w-4' />

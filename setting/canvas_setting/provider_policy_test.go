@@ -60,6 +60,10 @@ func TestParseGroupProviderPoliciesRejectsInvalidValues(t *testing.T) {
 		"except 但没有供应商": `{"外部vip3": {"mode": "except"}}`,
 		"空分组名":          `{"  ": {"mode": "all"}}`,
 		"供应商不是字符串数组":    `{"外部vip3": {"mode": "only", "providers": [1]}}`,
+		"供应商 id 含空格":    `{"外部vip3": {"mode": "only", "providers": ["builtin kungai"]}}`,
+		"供应商 id 含中文":    `{"外部vip3": {"mode": "only", "providers": ["练功堂"]}}`,
+		"供应商 id 超长":     `{"外部vip3": {"mode": "only", "providers": ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]}}`,
+		"供应商 id 以连字符开头": `{"外部vip3": {"mode": "only", "providers": ["-kungai"]}}`,
 	}
 	for name, value := range cases {
 		t.Run(name, func(t *testing.T) {

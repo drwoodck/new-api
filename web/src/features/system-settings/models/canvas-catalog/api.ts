@@ -107,6 +107,8 @@ export async function fetchCanvasCatalogOverview(): Promise<
 export interface CanvasCatalogMeta {
   supported_contracts: string[]
   capability_to_contract: Record<string, string>
+  /** 画布客户端内置供应商清单:管理端做勾选,避免手填 id 拼错。 */
+  providers?: { id: string; name: string }[]
 }
 
 export async function fetchCanvasCatalogMeta(): Promise<
