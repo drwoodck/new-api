@@ -20,11 +20,14 @@ import (
 
 const rightapiChannelName = "Right Code 异步生图"
 
-// RightapiAdaptor talks to rightapi.ai's OpenAI-compatible image endpoint:
+// RightapiAdaptor talks to rightapi.ai's two asynchronous image routes:
 //
-//	POST /v1/images/generations  (requires "async": true) → {task_id, status}
-//	GET  /v1/tasks/{task_id}     → {status, progress} while running,
-//	                                {data[].url} (no status) when finished
+//	POST /v1/images/generations                  (requires "async": true) → {task_id, status}
+//	POST /v1beta/models/{model}:generateContent  (Gemini models)          → {task_id, status}
+//	GET  /v1/tasks/{task_id}                     → {status, progress} while running,
+//	                                               {data[].url} on the OpenAI route /
+//	                                               {candidates[].content.parts[].text}
+//	                                               on the Gemini route when finished
 //
 // The "finished payload has no status field" quirk is why completion cannot be
 // derived from a status word alone.
@@ -53,6 +56,9 @@ func (a *RightapiAdaptor) ValidateRequestAndSetAction(c *gin.Context, info *rela
 }
 
 func (a *RightapiAdaptor) BuildRequestURL(info *relaycommon.RelayInfo) (string, error) {
+	if rightapiGeminiModel(info.UpstreamModelName) {
+		return a.baseURL + "/v1beta/models/" + strings.TrimSpace(info.UpstreamModelName) + ":generateContent", nil
+	}
 	return a.baseURL + "/v1/images/generations", nil
 }
 
@@ -68,6 +74,20 @@ func (a *RightapiAdaptor) BuildRequestBody(c *gin.Context, info *relaycommon.Rel
 	if err != nil {
 		return nil, err
 	}
+	// The Gemini route carries the model in the URL, takes its payload as
+	// contents/generationConfig and rejects the flat OpenAI-shaped body, so it
+	// needs its own reshape instead of the pass-through below.
+	if rightapiGeminiModel(info.UpstreamModelName) {
+		geminiBody, buildErr := buildRightapiGeminiBody(body)
+		if buildErr != nil {
+			return nil, buildErr
+		}
+		encoded, marshalErr := common.Marshal(geminiBody)
+		if marshalErr != nil {
+			return nil, marshalErr
+		}
+		return bytes.NewReader(encoded), nil
+	}
 	body["model"] = info.UpstreamModelName
 	// This upstream refuses to return a task id unless async is explicitly set.
 	body["async"] = true
@@ -79,6 +99,118 @@ func (a *RightapiAdaptor) BuildRequestBody(c *gin.Context, info *relaycommon.Rel
 		return bytes.NewReader(raw), nil
 	}
 	return bytes.NewReader(encoded), nil
+}
+
+// rightapiGeminiModel reports whether this upstream model is served by
+// rightapi's Gemini route (gemini-3-pro-image-preview, gemini-nano-banana-2.1).
+// Model mapping runs before this, so the check looks at the upstream name.
+func rightapiGeminiModel(model string) bool {
+	return strings.HasPrefix(strings.ToLower(strings.TrimSpace(model)), "gemini-")
+}
+
+// buildRightapiGeminiBody reshapes the flat image request the canvas sends
+// ({prompt, images, aspectRatio/resolution}) into rightapi's Gemini
+// generateContent payload:
+//
+//	{"async": true,
+//	 "contents":[{"role":"user","parts":[{"text":prompt},{"inline_data":{...}}]}],
+//	 "generationConfig":{"imageConfig":{"aspectRatio":"16:9","imageSize":"2K"}}}
+//
+// Reference images must travel as base64 inline_data (the route has no URL
+// form), and imageSize is the documented resolution knob — pixel `size` has no
+// Gemini counterpart and is intentionally dropped.
+func buildRightapiGeminiBody(body map[string]interface{}) (map[string]interface{}, error) {
+	prompt, _ := body["prompt"].(string)
+	if strings.TrimSpace(prompt) == "" {
+		return nil, fmt.Errorf("field prompt is required")
+	}
+	parts := []map[string]interface{}{{"text": prompt}}
+	for _, ref := range rightapiReferenceImages(body) {
+		part, err := rightapiInlineImagePart(ref)
+		if err != nil {
+			return nil, err
+		}
+		parts = append(parts, part)
+	}
+
+	imageConfig := map[string]interface{}{}
+	if aspectRatio := rightapiFirstString(body["aspectRatio"], body["aspect_ratio"]); aspectRatio != "" {
+		imageConfig["aspectRatio"] = aspectRatio
+	}
+	if imageSize := rightapiFirstString(body["imageSize"], body["resolution"]); imageSize != "" {
+		imageConfig["imageSize"] = strings.ToUpper(imageSize)
+	}
+
+	request := map[string]interface{}{
+		"async":    true,
+		"contents": []map[string]interface{}{{"role": "user", "parts": parts}},
+	}
+	if len(imageConfig) > 0 {
+		request["generationConfig"] = map[string]interface{}{"imageConfig": imageConfig}
+	}
+	return request, nil
+}
+
+// rightapiReferenceImages collects the reference images under either documented
+// field name (`image` accepts a single value or a list, `images` is a list).
+func rightapiReferenceImages(body map[string]interface{}) []string {
+	refs := make([]string, 0, 4)
+	appendValue := func(raw interface{}) {
+		switch value := raw.(type) {
+		case string:
+			if trimmed := strings.TrimSpace(value); trimmed != "" {
+				refs = append(refs, trimmed)
+			}
+		case []interface{}:
+			for _, item := range value {
+				if text, ok := item.(string); ok && strings.TrimSpace(text) != "" {
+					refs = append(refs, strings.TrimSpace(text))
+				}
+			}
+		case []string:
+			for _, item := range value {
+				if trimmed := strings.TrimSpace(item); trimmed != "" {
+					refs = append(refs, trimmed)
+				}
+			}
+		}
+	}
+	appendValue(body["images"])
+	appendValue(body["image"])
+	return refs
+}
+
+// rightapiInlineImagePart turns one reference image (public URL or data URL)
+// into a Gemini inline_data part.
+func rightapiInlineImagePart(ref string) (map[string]interface{}, error) {
+	var (
+		mimeType string
+		data     string
+		err      error
+	)
+	if strings.HasPrefix(strings.ToLower(ref), "data:") {
+		mimeType, data, err = service.DecodeBase64FileData(ref)
+	} else {
+		mimeType, data, err = service.GetImageFromUrl(ref)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("reference image %q is not usable: %w", ref, err)
+	}
+	return map[string]interface{}{
+		"inline_data": map[string]interface{}{"mime_type": mimeType, "data": data},
+	}, nil
+}
+
+// rightapiFirstString returns the first non-empty string among the candidates.
+func rightapiFirstString(values ...interface{}) string {
+	for _, raw := range values {
+		if text, ok := raw.(string); ok {
+			if trimmed := strings.TrimSpace(text); trimmed != "" {
+				return trimmed
+			}
+		}
+	}
+	return ""
 }
 
 func (a *RightapiAdaptor) DoRequest(c *gin.Context, info *relaycommon.RelayInfo, requestBody io.Reader) (*http.Response, error) {
