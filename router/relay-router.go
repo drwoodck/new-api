@@ -114,55 +114,27 @@ func SetRelayRouter(router *gin.Engine) {
 		})
 
 		// image related routes
+		//
+		// 三条图片路由统一交给 dispatchImageRequest:同步转发 / 同步调用包任务 /
+		// 原生异步任务 / 400(async_image_required) 四选一,只在 relay.ResolveImageMode
+		// 里判定一次。以前每条路由各写一遍 if 链,三个谓词独立求值且可能同时为真,
+		// 行为取决于书写顺序 —— 这也是「总有一部分模型不正常」的一个来源。
 		httpRouter.POST("/edits", func(c *gin.Context) {
-			// 图片编辑和生图一样慢（seedream 一类 2–5 分钟）。客户端声明 async
-			// 时不能再把连接挂在源站上，否则 Cloudflare 100 秒就是 524。
-			if relay.ShouldWrapSyncImageAsTask(c) {
-				controller.RelaySyncImageAsTask(c)
-				return
-			}
-			if rejectSyncImageOnAsyncChannel(c) {
-				return
-			}
-			controller.Relay(c, types.RelayFormatOpenAIImage)
+			dispatchImageRequest(c, relay.ImageRouteEditAlias)
 		})
 		httpRouter.POST("/images/generations", func(c *gin.Context) {
-			// 异步生图：客户端用 ?async=true / body async 表达「我要任务模式」。
-			// 上游本身就是异步的（toapis / rightapi）走任务管线
-			// （预扣→轮询→结算/退款）；上游只有同步接口的（paipu/奶龙等）则把
-			// 同步调用包成后台任务，同样先回 task_id —— 否则 2–5 分钟的出图会被
-			// Cloudflare 的 100 秒源站超时掐成 524，上游其实已经出图，结果谁也拿不到。
+			// 异步生图:客户端用 ?async=true / body async 表达「我要任务模式」。
+			// 上游本身是异步的(toapis / rightapi)走任务管线(预扣→轮询→结算/退款);
+			// 上游只有同步接口的(paipu/奶龙等)则把同步调用包成后台任务,同样先回
+			// task_id —— 否则 2–5 分钟的出图会被 Cloudflare 的 100 秒源站超时掐成
+			// 524,上游其实已经出图,结果谁也拿不到。查询见 GET /v1/images/{task_id}。
 			//
-			// 判定只看客户端要不要任务、渠道路径是同步还是异步，不看「有没有人
-			// 记得给这个模型加配置」：漏配一个模型就复发一次的正是那条老路。
-			// 查询见 GET /v1/images/{task_id}。
-			//
-			// 旧版画布把该契约声明成 sync、不带这个参数，会落到下面的
-			// rejectSyncImageOnAsyncChannel 得到 400 async_image_required ——
-			// 那是客户端契约过旧，不是渠道配错。
-			if relay.ShouldWrapSyncImageAsTask(c) {
-				controller.RelaySyncImageAsTask(c)
-				return
-			}
-			if relay.ShouldUseAsyncImageTask(c) {
-				c.Set("relay_mode", relayconstant.RelayModeImageSubmit)
-				controller.RelayTask(c)
-				return
-			}
-			if rejectSyncImageOnAsyncChannel(c) {
-				return
-			}
-			controller.Relay(c, types.RelayFormatOpenAIImage)
+			// 旧版画布把该契约声明成 sync、不带这个参数,会得到 400
+			// async_image_required —— 那是客户端契约过旧,不是渠道配错。
+			dispatchImageRequest(c, relay.ImageRouteGenerations)
 		})
 		httpRouter.POST("/images/edits", func(c *gin.Context) {
-			if relay.ShouldWrapSyncImageAsTask(c) {
-				controller.RelaySyncImageAsTask(c)
-				return
-			}
-			if rejectSyncImageOnAsyncChannel(c) {
-				return
-			}
-			controller.Relay(c, types.RelayFormatOpenAIImage)
+			dispatchImageRequest(c, relay.ImageRouteEdits)
 		})
 
 		// embedding related routes
@@ -249,20 +221,31 @@ func SetRelayRouter(router *gin.Engine) {
 	}
 }
 
-// rejectSyncImageOnAsyncChannel answers a synchronous image request that landed
-// on an async-only channel.
+// dispatchImageRequest 按唯一判定把图片请求送到对应链路。
 //
-// Without this the sync handler would treat the upstream's task object as an
-// image response, pass it through verbatim and still charge for it — the user
-// pays once and receives a `{"object":"generation.task"}` blob. Returning a 400
-// keeps the failure visible and free.
-func rejectSyncImageOnAsyncChannel(c *gin.Context) bool {
-	provider := relay.AsyncImageProviderForRequest(c)
-	// sync_task 只是「慢同步渠道优先用任务」,同步调用本身是允许的(例如第三方
-	// OpenAI 客户端不会带 ?async=true);只有真正的异步上游才必须任务化。
-	if provider == "" || provider == constant.AsyncImageProviderSyncTask {
-		return false
+// 四选一:同步转发 / 同步调用包成后台任务 / 原生异步任务 / 400。判定与留痕都在
+// relay.ResolveAndNoteImageMode 里,这里只负责分发 —— 三条图片路由共用同一份
+// 分发逻辑,不存在「某条路由漏了一个分支」的可能。
+func dispatchImageRequest(c *gin.Context, route relay.ImageRoute) {
+	decision := relay.ResolveAndNoteImageMode(c, route)
+	switch decision.Mode {
+	case relay.ImageModeSyncAsTask:
+		controller.RelaySyncImageAsTask(c)
+	case relay.ImageModeUpstreamTask:
+		c.Set("relay_mode", relayconstant.RelayModeImageSubmit)
+		controller.RelayTask(c)
+	case relay.ImageModeAsyncRequired:
+		replyAsyncImageRequired(c)
+	default:
+		controller.Relay(c, types.RelayFormatOpenAIImage)
 	}
+}
+
+// replyAsyncImageRequired 回答一个「落在异步上游上、但客户端没要任务」的请求。
+//
+// 不这样拦,同步链路会把上游的任务对象当图片响应原样透传并且照样计费 ——
+// 用户付了钱只拿到一个 {"object":"generation.task"}。400 让失败可见且免费。
+func replyAsyncImageRequired(c *gin.Context) {
 	c.JSON(http.StatusBadRequest, gin.H{
 		"error": gin.H{
 			"message": "该渠道的生成为异步任务，请使用 POST /v1/images/generations?async=true 提交，再用 GET /v1/images/{task_id} 查询结果",
@@ -271,7 +254,6 @@ func rejectSyncImageOnAsyncChannel(c *gin.Context) bool {
 			"param":   "",
 		},
 	})
-	return true
 }
 
 func registerMjRouterGroup(relayMjRouter *gin.RouterGroup) {

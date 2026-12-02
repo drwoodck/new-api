@@ -115,8 +115,9 @@ func TestShouldWrapSyncImageAsTask(t *testing.T) {
 		common.SetContextKey(c, constant.ContextKeyChannelBaseUrl, "https://mirror.example.com")
 		common.SetContextKey(c, constant.ContextKeyChannelOtherSetting, syncTaskSettings)
 		require.True(t, ShouldWrapSyncImageAsTask(c))
-		// provider 非空,shouldUse 也为真 —— 路由必须让包装分支先走
-		assert.True(t, ShouldUseAsyncImageTask(c))
+		// 判定已收敛成单一的 mode:同一个请求不会同时是「后台包装」和「上游任务」。
+		// 老实现里两个谓词会同时为真,正确性靠路由的 if 顺序,这个断言把新契约钉死。
+		assert.False(t, ShouldUseAsyncImageTask(c))
 	})
 
 	t.Run("plain sync client keeps the inline path", func(t *testing.T) {

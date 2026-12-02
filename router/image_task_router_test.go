@@ -7,10 +7,12 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/relay"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 // The async image protocol is only usable if the polling endpoint is actually
@@ -42,12 +44,13 @@ func TestAsyncImageRoutesRegistered(t *testing.T) {
 func TestRejectSyncImageOnAsyncChannel(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 
-	t.Run("plain channel passes through", func(t *testing.T) {
+	t.Run("plain channel stays on the sync path", func(t *testing.T) {
 		recorder := httptest.NewRecorder()
 		c, _ := gin.CreateTestContext(recorder)
 		c.Request = httptest.NewRequest(http.MethodPost, "/v1/images/generations", nil)
 
-		assert.False(t, rejectSyncImageOnAsyncChannel(c))
+		decision := relay.ResolveImageMode(c, relay.ImageRouteGenerations)
+		assert.Equal(t, relay.ImageModeSync, decision.Mode)
 		assert.Equal(t, http.StatusOK, recorder.Code)
 		assert.Empty(t, recorder.Body.String())
 	})
@@ -58,7 +61,10 @@ func TestRejectSyncImageOnAsyncChannel(t *testing.T) {
 		c.Request = httptest.NewRequest(http.MethodPost, "/v1/images/generations", nil)
 		common.SetContextKey(c, constant.ContextKeyChannelOtherSetting, dto.ChannelOtherSettings{AsyncImageProvider: "toapis"})
 
-		assert.True(t, rejectSyncImageOnAsyncChannel(c))
+		decision := relay.ResolveImageMode(c, relay.ImageRouteGenerations)
+		require.Equal(t, relay.ImageModeAsyncRequired, decision.Mode)
+
+		replyAsyncImageRequired(c)
 		assert.Equal(t, http.StatusBadRequest, recorder.Code)
 		assert.Contains(t, recorder.Body.String(), "async_image_required")
 		assert.Contains(t, recorder.Body.String(), "/v1/images/generations?async=true")

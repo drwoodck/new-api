@@ -143,18 +143,13 @@ func hostMatchesDomain(host, domain string) bool {
 }
 
 // ShouldUseAsyncImageTask reports whether this image request has to go through
-// the task pipeline because the upstream itself serves tasks: the client asked
-// for task mode AND the selected channel has an async upstream.
+// the task pipeline because the upstream itself serves tasks.
 //
-// A client that asks for task mode on a merely *slow* channel is not handled
-// here — see ShouldWrapSyncImageAsTask, which wraps the synchronous call in the
-// same task envelope.
-//
-// Older canvas builds declared that contract sync and omitted the flag. They
-// then reach rejectSyncImageOnAsyncChannel and get 400 async_image_required —
-// a client contract mismatch, not a channel misconfiguration.
+// Deprecated: 路由已改用 ResolveImageMode / ResolveAndNoteImageMode 的一次性判定,
+// 这两个谓词不再并列参与 if 链。保留它们只是为了外部/分支代码不编译失败,
+// 内部一律走单一判定,避免「两个谓词同时为真、靠 if 顺序决定行为」的老问题。
 func ShouldUseAsyncImageTask(c *gin.Context) bool {
-	return IsAsyncImageRequest(c) && AsyncImageProviderForRequest(c) != ""
+	return ResolveImageMode(c, ImageRouteGenerations).Mode == ImageModeUpstreamTask
 }
 
 // ShouldWrapSyncImageAsTask reports whether the client asked for task mode on a
@@ -175,17 +170,10 @@ func ShouldUseAsyncImageTask(c *gin.Context) bool {
 //
 // `async_image_provider_models` (or the channel-level `async_image_provider`)
 // can still pin a model to `sync`/`none` to opt out and keep the inline path.
+//
+// Deprecated: 同 ShouldUseAsyncImageTask,内部改用 ResolveImageMode。
 func ShouldWrapSyncImageAsTask(c *gin.Context) bool {
-	if !IsAsyncImageRequest(c) {
-		return false
-	}
-	provider := AsyncImageProviderForRequest(c)
-	if provider != "" {
-		// A native async upstream has its own task API; only the explicit
-		// sync_task marker asks for the background-wrapped sync call.
-		return provider == constant.AsyncImageProviderSyncTask
-	}
-	return !asyncImageSyncOptOut(c)
+	return ResolveImageMode(c, ImageRouteGenerations).Mode == ImageModeSyncAsTask
 }
 
 // asyncImageSyncOptOut reports whether the operator explicitly pinned this

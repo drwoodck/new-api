@@ -15,6 +15,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/relay/channel/task/asyncimage"
 	"github.com/QuantumNous/new-api/relaykit/types"
@@ -164,16 +165,39 @@ func runSyncImageTask(cancel context.CancelFunc, req *http.Request, keys map[str
 	// 大请求体会落到磁盘临时文件,不关就是每单漏一个文件。
 	defer common.CleanupBodyStorage(inner)
 
+	startedAt := time.Now()
 	Relay(inner, types.RelayFormatOpenAIImage)
 
 	respBody := cw.Body()
 	statusCode := cw.Status()
 	urls := asyncimage.ResultURLsFromRaw(respBody)
+	result := "failure"
+	failReason := syncImageFailReason(statusCode, respBody)
 	if statusCode >= 200 && statusCode < 300 && len(urls) > 0 {
+		result = "success"
+	}
+	// 每单一行,字段固定,便于按 model / result 聚合统计「哪类模型成功率多少」——
+	// 任务表只有终态,失败原因散在 fail_reason 里,没有这行日志就只能靠猜。
+	logger.LogInfo(req.Context(),
+		"[SYNC_IMAGE_TASK] task=%s model=%s result=%s duration_ms=%d upstream_status=%d urls=%d reason=%q",
+		task.TaskID, task.ModelName, result, time.Since(startedAt).Milliseconds(),
+		statusCode, len(urls), truncateForLog(failReason))
+
+	if result == "success" {
 		finishSyncImageTask(task, model.TaskStatusSuccess, "", urls)
 		return
 	}
-	finishSyncImageTask(task, model.TaskStatusFailure, syncImageFailReason(statusCode, respBody), nil)
+	finishSyncImageTask(task, model.TaskStatusFailure, failReason, nil)
+}
+
+// truncateForLog 截断失败原因,避免一整段 HTML 错误页把日志行撑爆。
+func truncateForLog(reason string) string {
+	const maxRunes = 200
+	runes := []rune(reason)
+	if len(runes) <= maxRunes {
+		return reason
+	}
+	return string(runes[:maxRunes]) + "…"
 }
 
 // finishSyncImageTask 落定任务终态。失败原因保持上游原话(去掉 URL),便于对账。
