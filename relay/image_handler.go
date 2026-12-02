@@ -45,6 +45,9 @@ func ImageHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *type
 	adaptor.Init(info)
 
 	var requestBody io.Reader
+	// jsonBody 保留本次发出的 JSON 请求体,供"上游拒绝 response_format 时重发一次"
+	// 使用;multipart(图片编辑)与透传请求没有可解析的 JSON 体,保持 nil。
+	var jsonBody []byte
 
 	if model_setting.GetGlobalSettings().PassThroughRequestEnabled || info.ChannelSetting.PassThroughBodyEnabled {
 		storage, err := common.GetBodyStorage(c)
@@ -82,6 +85,7 @@ func ImageHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *type
 				return types.NewError(err, types.ErrorCodeConvertRequestFailed, types.ErrOptionWithSkipRetry())
 			}
 			defer closer.Close()
+			jsonBody = jsonData
 			jsonData = nil
 			requestBody = body
 		}
@@ -96,6 +100,9 @@ func ImageHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *type
 	var httpResp *http.Response
 	if resp != nil {
 		httpResp = resp.(*http.Response)
+		httpResp = retryImageWithoutResponseFormat(c, info, func(reader io.Reader) (any, error) {
+			return adaptor.DoRequest(c, info, reader)
+		}, httpResp, jsonBody)
 		info.IsStream = info.IsStream || strings.HasPrefix(httpResp.Header.Get("Content-Type"), "text/event-stream")
 		if httpResp.StatusCode != http.StatusOK {
 			if httpResp.StatusCode == http.StatusCreated && info.ApiType == constant.APITypeReplicate {
