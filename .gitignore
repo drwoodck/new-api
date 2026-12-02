@@ -44,3 +44,11 @@ go.work.sum
 node_modules/
 *.db-shm
 *.db-wal
+
+# 本地产物:渠道/模型/价格的一次性导出、抓包与调试副本,不入库
+/work/
+/chrome-profile/
+/*.tsv
+/pricing_dom.html
+/tmp_*.txt
+/tmp_*.json
