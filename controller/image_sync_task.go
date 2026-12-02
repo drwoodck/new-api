@@ -171,9 +171,16 @@ func runSyncImageTask(cancel context.CancelFunc, req *http.Request, keys map[str
 	respBody := cw.Body()
 	statusCode := cw.Status()
 	urls := asyncimage.ResultURLsFromRaw(respBody)
+	succeeded := statusCode >= 200 && statusCode < 300 && len(urls) > 0
+
+	// 失败原因只在失败时算:成功单也算一遍会把整个响应体(含签名 URL)打进日志,
+	// 既淹没有用信息,也可能把带签名的链接写进日志文件。
 	result := "failure"
-	failReason := syncImageFailReason(statusCode, respBody)
-	if statusCode >= 200 && statusCode < 300 && len(urls) > 0 {
+	failReason := ""
+	if !succeeded {
+		failReason = syncImageFailReason(statusCode, respBody)
+		result = "failure"
+	} else {
 		result = "success"
 	}
 	// 每单一行,字段固定,便于按 model / result 聚合统计「哪类模型成功率多少」——
@@ -183,7 +190,7 @@ func runSyncImageTask(cancel context.CancelFunc, req *http.Request, keys map[str
 		task.TaskID, task.ModelName, result, time.Since(startedAt).Milliseconds(),
 		statusCode, len(urls), truncateForLog(failReason)))
 
-	if result == "success" {
+	if succeeded {
 		finishSyncImageTask(task, model.TaskStatusSuccess, "", urls)
 		return
 	}
