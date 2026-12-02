@@ -229,6 +229,37 @@ func TestToapisBuildRequestBodyNormalizesReferences(t *testing.T) {
 	assert.True(t, bytes.Contains(raw, []byte(`"size":"1:1"`)), "unknown provider params must survive")
 }
 
+// The "-official" channel documents image_urls for reference images; sending
+// reference_images there is not documented and can be rejected as an unknown
+// parameter. Standard/VIP tiers keep reference_images.
+func TestToapisBuildRequestBodyUsesDocumentedReferenceField(t *testing.T) {
+	cases := []struct {
+		model     string
+		wantField string
+		notField  string
+	}{
+		{model: "gpt-image-2.5-sunburst-official", wantField: "image_urls", notField: "reference_images"},
+		{model: "gpt-image-2.5-sunburst", wantField: "reference_images", notField: "image_urls"},
+		{model: "gpt-image-2.5-sunburst-vip", wantField: "reference_images", notField: "image_urls"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.model, func(t *testing.T) {
+			body := `{"model":"` + tc.model + `","prompt":"cat","image_urls":["https://a/1.png"]}`
+			c, _ := newJSONContext(t, body)
+			info := &relaycommon.RelayInfo{ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: tc.model}}
+
+			reader, err := (&ToapisAdaptor{}).BuildRequestBody(c, info)
+			require.NoError(t, err)
+			raw, err := io.ReadAll(reader)
+			require.NoError(t, err)
+
+			assert.Contains(t, string(raw), `"`+tc.wantField+`":["https://a/1.png"]`)
+			assert.NotContains(t, string(raw), `"`+tc.notField+`"`)
+		})
+	}
+}
+
 func TestRightapiBuildRequestBodyForcesAsync(t *testing.T) {
 	body := `{"model":"TO-gpt-image-2","prompt":"cat","image":"https://a/1.png"}`
 	c, _ := newJSONContext(t, body)

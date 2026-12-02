@@ -74,10 +74,16 @@ func (a *ToapisAdaptor) BuildRequestBody(c *gin.Context, info *relaycommon.Relay
 	// it for OpenAI-compatible relays. Drop it so the upstream never has to
 	// interpret a parameter it does not document.
 	delete(body, "async")
-	// ToAPIs takes reference images as reference_images (image_urls is the
-	// legacy alias); normalise whatever the client used.
+	// Normalise whatever reference field the client used onto the one this
+	// upstream documents. Standard/VIP tiers accept reference_images; the
+	// "-official" channel documents image_urls instead, so rewriting official
+	// requests to reference_images risks an unknown-parameter rejection.
 	if refs := referenceImages(body); len(refs) > 0 {
-		body["reference_images"] = imageListToJSON(refs)
+		referenceField := "reference_images"
+		if strings.HasSuffix(strings.ToLower(info.UpstreamModelName), "-official") {
+			referenceField = "image_urls"
+		}
+		body[referenceField] = imageListToJSON(refs)
 	}
 	encoded, err := common.Marshal(body)
 	if err != nil {
