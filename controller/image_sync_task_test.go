@@ -1,10 +1,14 @@
 package controller
 
 import (
+	"bytes"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
+	"github.com/QuantumNous/new-api/common"
+	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 )
 
@@ -95,4 +99,50 @@ func TestCaptureResponseWriter(t *testing.T) {
 	body := w.Body()
 	body[0] = 'X'
 	assert.Equal(t, `{"error":"boom"}`, string(w.Body()))
+}
+
+// 回归:请求体存储是请求级资源,handler 返回后会被 BodyStorageCleanup 关闭。
+//
+// 事故现场(2026-12-02):async 生图请求默认走任务后,后台 goroutine 继承了外层
+// c.Keys 里的 key_body_storage。等它真正去读请求体时,那个存储已经被关闭,
+// 每一单都以 "failed to seek body storage: body storage is closed" 收场。
+//
+// 这里把中间件的时序固定下来:交接 → 关闭外层存储 → 后台自己重建请求体。
+func TestHandoffKeysDropRequestScopedBodyStorage(t *testing.T) {
+	payload := []byte(`{"model":"lec-nw-image-2-6","prompt":"a red apple"}`)
+
+	outer, _ := gin.CreateTestContext(httptest.NewRecorder())
+	outerStorage, err := common.CreateBodyStorage(payload)
+	assert.NoError(t, err)
+	outer.Set(common.KeyBodyStorage, outerStorage)
+	outer.Set(common.KeyRequestBody, payload)
+	outer.Set("relay_extra", "kept")
+
+	keys := handoffKeysForBackground(outer.Keys)
+
+	assert.NotContains(t, keys, common.KeyBodyStorage, "请求体存储不能跨请求交接")
+	assert.NotContains(t, keys, common.KeyRequestBody, "旧的请求体缓存同样不能交接")
+	assert.Equal(t, "kept", keys["relay_extra"], "其余键必须原样保留")
+
+	// 模拟 BodyStorageCleanup:handler 一返回就关闭
+	outerStorage.Close()
+
+	req := httptest.NewRequest(http.MethodPost, "/v1/images/generations", bytes.NewReader(payload))
+	req.ContentLength = int64(len(payload))
+	inner, _ := gin.CreateTestContext(httptest.NewRecorder())
+	inner.Request = req
+	for k, v := range keys {
+		inner.Set(k, v)
+	}
+
+	storage, err := common.GetBodyStorage(inner)
+	assert.NoError(t, err, "后台必须能重建请求体,而不是拿到已关闭的句柄")
+	if err != nil {
+		return
+	}
+	defer common.CleanupBodyStorage(inner)
+
+	got, err := storage.Bytes()
+	assert.NoError(t, err)
+	assert.Equal(t, payload, got, "重建的请求体必须与原请求逐字节一致")
 }

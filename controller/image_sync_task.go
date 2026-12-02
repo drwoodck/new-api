@@ -90,25 +90,59 @@ func RelaySyncImageAsTask(c *gin.Context) {
 		"created_at": now,
 	})
 
-	// 交接给后台前把需要的东西全部拷出来:handler 返回后 gin 会复用这个 Context,
+	// 交接给后台前把需要的东西拷出来:handler 返回后 gin 会复用这个 Context,
 	// 而原始请求的 context 会随连接关闭被取消(后台任务不能挂在它上面)。
-	keys := make(map[string]any, len(c.Keys))
-	for k, v := range c.Keys {
-		keys[k] = v
-	}
+	keys := handoffKeysForBackground(c.Keys)
 	params := c.Params
-	req := c.Request.Clone(context.Background())
+
+	// 后台不能挂在请求 context 上(连接关闭即取消),但也不能没有上限:
+	// 上游永不回包时,一个没有 deadline 的 goroutine 会让任务行永远停在
+	// in_progress —— 客户端轮询到超时,任务表里也一直挂着一条"进行中"。
+	ctx, cancel := context.WithTimeout(context.Background(), syncImageTaskTimeout)
+	req := c.Request.Clone(ctx)
 	if q := req.URL.Query(); q.Has("async") {
 		// 上游同步接口不认这个客户端侧开关,别把它转发出去
 		q.Del("async")
 		req.URL.RawQuery = q.Encode()
 	}
 
-	go runSyncImageTask(req, keys, params, body, task)
+	go runSyncImageTask(cancel, req, keys, params, body, task)
+}
+
+// syncImageTaskTimeout 是一次后台同步生图调用的总上限。
+//
+// 慢生图上游 2–5 分钟出图是常态,留足余量;超过这个时间仍无结果的基本是上游
+// 卡死,让任务落到失败态(客户端能看到原因、能重试)好过一直 in_progress。
+const syncImageTaskTimeout = 20 * time.Minute
+
+// handoffKeysForBackground 挑出可以交给后台 goroutine 的 context 键。
+//
+// 请求体存储(key_body_storage / key_request_body)必须排除:它是**请求级**资源,
+// handler 一返回,middleware.BodyStorageCleanup 就会把它 Close 掉。把指针原样交给
+// 后台,后台第一次 Seek 拿到的就是 ErrStorageClosed,任务刚建好就以
+//
+//	failed to seek body storage: body storage is closed
+//
+// 失败。2026-12-02 的事故就是这么来的:async 生图请求默认走任务之后,这条路径
+// 每一单都失败,而同模型时好时坏,看起来像上游不稳定。
+//
+// 后台不需要这两个键:调用方已经把请求体字节拷进 body,并挂在 req.Body 上,
+// common.GetRequestBody 在没有缓存时会自己从 req.Body 重建一份新存储。
+func handoffKeysForBackground(src map[string]any) map[string]any {
+	out := make(map[string]any, len(src))
+	for k, v := range src {
+		switch k {
+		case common.KeyBodyStorage, common.KeyRequestBody:
+			continue
+		}
+		out[k] = v
+	}
+	return out
 }
 
 // runSyncImageTask 在后台跑一次标准同步中转,把结果写回任务行。
-func runSyncImageTask(req *http.Request, keys map[string]any, params gin.Params, body []byte, task *model.Task) {
+func runSyncImageTask(cancel context.CancelFunc, req *http.Request, keys map[string]any, params gin.Params, body []byte, task *model.Task) {
+	defer cancel() // 这一单结束(含 panic)就释放后台 context,别让 deadline 计时器空转
 	defer func() {
 		if r := recover(); r != nil {
 			common.SysError(fmt.Sprintf("sync image task %s panic: %v", task.TaskID, r))
@@ -126,6 +160,9 @@ func runSyncImageTask(req *http.Request, keys map[string]any, params gin.Params,
 	for k, v := range keys {
 		inner.Set(k, v)
 	}
+	// 后台这一份请求体存储由 Relay 首次读取时从 req.Body 重建,生命周期归这里:
+	// 大请求体会落到磁盘临时文件,不关就是每单漏一个文件。
+	defer common.CleanupBodyStorage(inner)
 
 	Relay(inner, types.RelayFormatOpenAIImage)
 
