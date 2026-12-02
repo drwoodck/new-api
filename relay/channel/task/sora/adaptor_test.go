@@ -66,3 +66,38 @@ func TestSoraParseTaskResultMissingSizeLeavesResolutionEmpty(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, result.Resolution)
 }
+
+// TestSoraParseTaskResultAcceptsStringError 上游失败时 error 是字符串
+// （fdai 的实测响应：{"status":"failed","error":"模型未生成媒体，仅返回文本: …"}）。
+// 按对象解析会让整条轮询响应反序列化失败，任务永远停在 queued/in_progress。
+func TestSoraParseTaskResultAcceptsStringError(t *testing.T) {
+	body := []byte(`{"id":"t1","status":"failed","progress":100,"error":"模型未生成媒体，仅返回文本: 未生成"}`)
+
+	result, err := (&TaskAdaptor{}).ParseTaskResult(body)
+
+	require.NoError(t, err)
+	require.Equal(t, model.TaskStatusFailure, result.Status)
+	require.Equal(t, "模型未生成媒体，仅返回文本: 未生成", result.Reason)
+}
+
+// TestSoraParseTaskResultAcceptsObjectError OpenAI/Sora 原生形态
+// （error 是 {code,message} 对象）不能被宽松解析改坏。
+func TestSoraParseTaskResultAcceptsObjectError(t *testing.T) {
+	body := []byte(`{"id":"t1","status":"failed","error":{"code":"invalid_request","message":"bad frame"}}`)
+
+	result, err := (&TaskAdaptor{}).ParseTaskResult(body)
+
+	require.NoError(t, err)
+	require.Equal(t, model.TaskStatusFailure, result.Status)
+	require.Equal(t, "bad frame", result.Reason)
+}
+
+// TestSoraParseTaskResultAcceptsNullError 进行中任务带 "error": null 时照常解析。
+func TestSoraParseTaskResultAcceptsNullError(t *testing.T) {
+	body := []byte(`{"id":"t1","status":"in_progress","progress":40,"error":null}`)
+
+	result, err := (&TaskAdaptor{}).ParseTaskResult(body)
+
+	require.NoError(t, err)
+	require.Equal(t, model.TaskStatusInProgress, result.Status)
+}

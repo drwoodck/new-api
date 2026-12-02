@@ -52,13 +52,47 @@ type responseTask struct {
 	Size        string `json:"size,omitempty"`
 	// Url / VideoURL 是 fdai 等新API形状上游在轮询响应里给的结果直链 ——
 	// 它们没有 /content 子路径,只能靠直链取片。真 OpenAI/Sora 无此字段,留空。
-	Url                string `json:"url,omitempty"`
-	VideoURL           string `json:"video_url,omitempty"`
-	RemixedFromVideoID string `json:"remixed_from_video_id,omitempty"`
-	Error              *struct {
+	Url                string     `json:"url,omitempty"`
+	VideoURL           string     `json:"video_url,omitempty"`
+	RemixedFromVideoID string     `json:"remixed_from_video_id,omitempty"`
+	Error              *taskError `json:"error,omitempty"`
+}
+
+// taskError 是上游轮询响应里的 error 字段。
+//
+// 早期实现把它写死成 {message, code} 对象。但 fdai 这类中转站失败时给的是
+// **字符串**（"error":"模型未生成媒体，仅返回文本: …"）：整条响应会因为这一格
+// 反序列化失败，ParseTaskResult 直接报错，任务永远停在 queued/in_progress，
+// 上游早已失败也不会结算或退款。两种形态都必须能解。
+type taskError struct {
+	Message string `json:"message,omitempty"`
+	Code    string `json:"code,omitempty"`
+}
+
+func (e *taskError) UnmarshalJSON(data []byte) error {
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return nil
+	}
+	// 字符串形态：整段错误信息就是消息体本身。
+	if trimmed[0] == '"' {
+		var message string
+		if err := common.Unmarshal(trimmed, &message); err != nil {
+			return err
+		}
+		e.Message = message
+		return nil
+	}
+	var object struct {
 		Message string `json:"message"`
 		Code    string `json:"code"`
-	} `json:"error,omitempty"`
+	}
+	if err := common.Unmarshal(trimmed, &object); err != nil {
+		return err
+	}
+	e.Message = object.Message
+	e.Code = object.Code
+	return nil
 }
 
 // ============================
