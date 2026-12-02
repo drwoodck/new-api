@@ -178,10 +178,10 @@ func runSyncImageTask(cancel context.CancelFunc, req *http.Request, keys map[str
 	}
 	// 每单一行,字段固定,便于按 model / result 聚合统计「哪类模型成功率多少」——
 	// 任务表只有终态,失败原因散在 fail_reason 里,没有这行日志就只能靠猜。
-	logger.LogInfo(req.Context(),
+	logger.LogInfo(req.Context(), fmt.Sprintf(
 		"[SYNC_IMAGE_TASK] task=%s model=%s result=%s duration_ms=%d upstream_status=%d urls=%d reason=%q",
 		task.TaskID, task.ModelName, result, time.Since(startedAt).Milliseconds(),
-		statusCode, len(urls), truncateForLog(failReason))
+		statusCode, len(urls), truncateForLog(failReason)))
 
 	if result == "success" {
 		finishSyncImageTask(task, model.TaskStatusSuccess, "", urls)

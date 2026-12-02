@@ -1,6 +1,7 @@
 package relay
 
 import (
+	"fmt"
 	"strings"
 
 	"github.com/QuantumNous/new-api/constant"
@@ -143,9 +144,9 @@ func NoteImageMode(c *gin.Context, decision ImageModeDecision) {
 	if c.Request == nil {
 		return
 	}
-	logger.LogInfo(c.Request.Context(),
+	logger.LogInfo(c.Request.Context(), fmt.Sprintf(
 		"[IMAGE_MODE] route=%s mode=%s async=%t provider=%q model=%q why=%s",
-		decision.Route, decision.Mode, decision.AsyncRequested, decision.Provider, decision.Model, decision.Reason)
+		decision.Route, decision.Mode, decision.AsyncRequested, decision.Provider, decision.Model, decision.Reason))
 }
 
 // modelNameForImageMode 取「客户端原始模型名」,只用于标识与日志。
