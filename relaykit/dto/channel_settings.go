@@ -86,8 +86,13 @@ type ChannelOtherSettings struct {
 	UpstreamModelUpdateIgnoredModels      []string              `json:"upstream_model_update_ignored_models,omitempty"`       // 手动忽略的模型
 	AdvancedCustom                        *AdvancedCustomConfig `json:"advanced_custom,omitempty"`
 	// AsyncImageProvider 声明该渠道的图片接口是异步任务型，以及用哪家的协议。
-	// 取值见 constant.AsyncImageProvider*（"toapis" / "toapis_mj" / "rightapi"），
-	// 留空表示普通同步图片渠道。
+	// 取值见 constant.AsyncImageProvider*（"toapis" / "toapis_mj" / "rightapi" /
+	// "sync_task"），留空表示上游只有同步接口。
+	//
+	// 留空不等于「一定同步转发」：客户端带 async 时，同步调用会被包成后台任务
+	// （立刻回 task_id，调用在后台跑完再落结果），见
+	// relay.ShouldWrapSyncImageAsTask —— 否则 2–5 分钟的出图会被 CDN 的 100 秒
+	// 源站超时掐成 524。要强制某个模型走同步链路，在下面按模型写 "sync"。
 	//
 	// 为什么放在渠道设置而不是新增渠道类型：这两家都是 OpenAI 兼容网关，同一个
 	// 渠道里可能还挂着同步模型；按渠道切换上游实现不影响既有的渠道分发/分组能力。
@@ -95,7 +100,7 @@ type ChannelOtherSettings struct {
 	// AsyncImageProviderModels 按模型覆盖 AsyncImageProvider（键为对外模型名）。
 	// 典型用法：同一个 ToAPIs 渠道里 `midjourney` 走 /v1/midjourney/*，其余模型
 	// 走 /v1/images/generations，渠道级默认值无法同时表达两者。
-	// 值留空或填 "sync" 表示该模型走普通同步图片链路。
+	// 值留空或填 "sync" 表示该模型走普通同步图片链路（连 async 请求也不包装）。
 	AsyncImageProviderModels map[string]string `json:"async_image_provider_models,omitempty"`
 }
 

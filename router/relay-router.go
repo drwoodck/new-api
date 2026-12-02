@@ -115,27 +115,32 @@ func SetRelayRouter(router *gin.Engine) {
 
 		// image related routes
 		httpRouter.POST("/edits", func(c *gin.Context) {
+			// 图片编辑和生图一样慢（seedream 一类 2–5 分钟）。客户端声明 async
+			// 时不能再把连接挂在源站上，否则 Cloudflare 100 秒就是 524。
+			if relay.ShouldWrapSyncImageAsTask(c) {
+				controller.RelaySyncImageAsTask(c)
+				return
+			}
 			if rejectSyncImageOnAsyncChannel(c) {
 				return
 			}
 			controller.Relay(c, types.RelayFormatOpenAIImage)
 		})
 		httpRouter.POST("/images/generations", func(c *gin.Context) {
-			// 异步生图：异步上游只有任务接口，客户端用 ?async=true / body async 表达。
-			// 走任务管线（预扣→轮询→结算/退款），返回 {task_id,status}，
-			// 查询见 GET /v1/images/{task_id}。
+			// 异步生图：客户端用 ?async=true / body async 表达「我要任务模式」。
+			// 上游本身就是异步的（toapis / rightapi）走任务管线
+			// （预扣→轮询→结算/退款）；上游只有同步接口的（paipu/奶龙等）则把
+			// 同步调用包成后台任务，同样先回 task_id —— 否则 2–5 分钟的出图会被
+			// Cloudflare 的 100 秒源站超时掐成 524，上游其实已经出图，结果谁也拿不到。
 			//
-			// 必须同时要求「该渠道确实配了异步上游」：画布的图片契约是 async_poll，
-			// 会对**所有**图片模型带 ?async=true，同步渠道（paipu/奶龙等）不能因此
-			// 被推进任务管线 —— 对它们来说这个参数是噪声，照旧走同步转发。
+			// 判定只看客户端要不要任务、渠道路径是同步还是异步，不看「有没有人
+			// 记得给这个模型加配置」：漏配一个模型就复发一次的正是那条老路。
+			// 查询见 GET /v1/images/{task_id}。
 			//
 			// 旧版画布把该契约声明成 sync、不带这个参数，会落到下面的
 			// rejectSyncImageOnAsyncChannel 得到 400 async_image_required ——
 			// 那是客户端契约过旧，不是渠道配错。
-			// 同步渠道但显式配了 async_image_provider=sync_task:慢生图渠道。
-			// 立刻返回 task_id、后台跑同步调用 —— 出图 2–5 分钟也不会被 Cloudflare
-			// 的 100 秒源站超时掐成 524(上游其实已经生成成功,结果却谁也拿不到)。
-			if relay.IsSyncImageTaskRequest(c) {
+			if relay.ShouldWrapSyncImageAsTask(c) {
 				controller.RelaySyncImageAsTask(c)
 				return
 			}
@@ -150,6 +155,10 @@ func SetRelayRouter(router *gin.Engine) {
 			controller.Relay(c, types.RelayFormatOpenAIImage)
 		})
 		httpRouter.POST("/images/edits", func(c *gin.Context) {
+			if relay.ShouldWrapSyncImageAsTask(c) {
+				controller.RelaySyncImageAsTask(c)
+				return
+			}
 			if rejectSyncImageOnAsyncChannel(c) {
 				return
 			}

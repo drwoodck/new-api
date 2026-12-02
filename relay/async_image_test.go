@@ -74,9 +74,9 @@ func TestShouldUseAsyncImageTask(t *testing.T) {
 		assert.True(t, ShouldUseAsyncImageTask(c))
 	})
 
-	t.Run("sync channel ignores the async flag", func(t *testing.T) {
-		// The canvas image contract always sends ?async=true after it became
-		// async_poll; a synchronous channel must stay on the sync path.
+	t.Run("sync channel is not an async upstream", func(t *testing.T) {
+		// 画布的图片契约对所有图片模型都带 ?async=true;同步渠道没有任务接口,
+		// 所以这里必须为 false —— 它改走 ShouldWrapSyncImageAsTask 的后台包装。
 		c := newImageRequestContext(t, "async=true", "application/json", `{"prompt":"cat"}`)
 		common.SetContextKey(c, constant.ContextKeyChannelBaseUrl, "https://api.paipu.net")
 		assert.False(t, ShouldUseAsyncImageTask(c))
@@ -89,51 +89,74 @@ func TestShouldUseAsyncImageTask(t *testing.T) {
 	})
 }
 
-// 慢同步渠道:显式配了 async_image_provider=sync_task,客户端带 ?async=true 时
-// 必须走「后台跑同步调用 + 立刻返回 task_id」的包装,否则 2–5 分钟的出图会被
-// Cloudflare 的 100 秒源站超时掐成 524。
-func TestIsSyncImageTaskRequest(t *testing.T) {
+// 慢同步渠道:客户端声明 async,而渠道没有原生异步上游时,必须走「后台跑同步
+// 调用 + 立刻返回 task_id」的包装,否则 2–5 分钟的出图会被 Cloudflare 的
+// 100 秒源站超时掐成 524。
+func TestShouldWrapSyncImageAsTask(t *testing.T) {
 	syncTaskSettings := dto.ChannelOtherSettings{AsyncImageProvider: constant.AsyncImageProviderSyncTask}
 
-	t.Run("explicit sync_task channel with async request is wrapped", func(t *testing.T) {
+	t.Run("sync channel wraps an async request with no channel config at all", func(t *testing.T) {
+		// 画布的图片契约一直带 ?async=true。旧规则只在「有人给这个渠道/模型配过
+		// sync_task」时才认这个参数,于是每加一个慢模型就复发一次 524。
+		c := newImageRequestContext(t, "async=true", "application/json", `{"prompt":"cat"}`)
+		c.Set("original_model", "lec-ty-seedream-5-5")
+		common.SetContextKey(c, constant.ContextKeyChannelBaseUrl, "https://api.lecapi.net")
+		require.True(t, ShouldWrapSyncImageAsTask(c))
+	})
+
+	t.Run("body async flag is enough", func(t *testing.T) {
+		c := newImageRequestContext(t, "", "application/json", `{"prompt":"cat","async":true}`)
+		common.SetContextKey(c, constant.ContextKeyChannelBaseUrl, "https://api.lecapi.net")
+		assert.True(t, ShouldWrapSyncImageAsTask(c))
+	})
+
+	t.Run("explicit sync_task channel still wraps", func(t *testing.T) {
 		c := newImageRequestContext(t, "async=true", "application/json", `{"prompt":"cat"}`)
 		common.SetContextKey(c, constant.ContextKeyChannelBaseUrl, "https://mirror.example.com")
 		common.SetContextKey(c, constant.ContextKeyChannelOtherSetting, syncTaskSettings)
-		assert.True(t, IsSyncImageTaskRequest(c))
-		// 包装路径优先于「渠道有异步上游」的判定,两者不能同时命中
-		assert.True(t, ShouldUseAsyncImageTask(c), "provider 非空,shouldUse 也为真 —— 路由必须让 sync_task 分支先走")
+		require.True(t, ShouldWrapSyncImageAsTask(c))
+		// provider 非空,shouldUse 也为真 —— 路由必须让包装分支先走
+		assert.True(t, ShouldUseAsyncImageTask(c))
 	})
 
-	t.Run("per-model override can mark a single slow model", func(t *testing.T) {
-		c := newImageRequestContext(t, "async=true", "application/json", `{"prompt":"cat"}`)
-		c.Set("original_model", "lec-nw-image-2")
-		common.SetContextKey(c, constant.ContextKeyChannelBaseUrl, "https://api.kungai.cc")
-		common.SetContextKey(c, constant.ContextKeyChannelOtherSetting, dto.ChannelOtherSettings{
-			AsyncImageProviderModels: map[string]string{"lec-nw-image-2": constant.AsyncImageProviderSyncTask},
-		})
-		assert.True(t, IsSyncImageTaskRequest(c))
-
-		// 同渠道的其它模型不受影响,保持同步
-		other := newImageRequestContext(t, "async=true", "application/json", `{"prompt":"cat"}`)
-		other.Set("original_model", "lec-tinysnow-image-2")
-		common.SetContextKey(other, constant.ContextKeyChannelBaseUrl, "https://api.kungai.cc")
-		common.SetContextKey(other, constant.ContextKeyChannelOtherSetting, dto.ChannelOtherSettings{
-			AsyncImageProviderModels: map[string]string{"lec-nw-image-2": constant.AsyncImageProviderSyncTask},
-		})
-		assert.False(t, IsSyncImageTaskRequest(other))
-	})
-
-	t.Run("needs the async flag from the client", func(t *testing.T) {
+	t.Run("plain sync client keeps the inline path", func(t *testing.T) {
+		// 第三方 OpenAI 客户端不带 async,行为不能变。
 		c := newImageRequestContext(t, "", "application/json", `{"prompt":"cat"}`)
 		common.SetContextKey(c, constant.ContextKeyChannelBaseUrl, "https://mirror.example.com")
 		common.SetContextKey(c, constant.ContextKeyChannelOtherSetting, syncTaskSettings)
-		assert.False(t, IsSyncImageTaskRequest(c), "普通同步客户端(不带 async)照旧走同步链路")
+		assert.False(t, ShouldWrapSyncImageAsTask(c))
 	})
 
-	t.Run("other providers are not wrapped", func(t *testing.T) {
+	t.Run("per-model opt-out pins a model back to sync", func(t *testing.T) {
+		c := newImageRequestContext(t, "async=true", "application/json", `{"prompt":"cat"}`)
+		c.Set("original_model", "gpt-image-1-mini")
+		common.SetContextKey(c, constant.ContextKeyChannelBaseUrl, "https://api.kungai.cc")
+		common.SetContextKey(c, constant.ContextKeyChannelOtherSetting, dto.ChannelOtherSettings{
+			AsyncImageProviderModels: map[string]string{"gpt-image-1-mini": "sync"},
+		})
+		assert.False(t, ShouldWrapSyncImageAsTask(c))
+
+		// 同渠道其它模型不受影响,照常包装
+		other := newImageRequestContext(t, "async=true", "application/json", `{"prompt":"cat"}`)
+		other.Set("original_model", "lec-ty-seedream-5-5")
+		common.SetContextKey(other, constant.ContextKeyChannelBaseUrl, "https://api.kungai.cc")
+		common.SetContextKey(other, constant.ContextKeyChannelOtherSetting, dto.ChannelOtherSettings{
+			AsyncImageProviderModels: map[string]string{"gpt-image-1-mini": "sync"},
+		})
+		assert.True(t, ShouldWrapSyncImageAsTask(other))
+	})
+
+	t.Run("channel-level sync opt-out is honoured", func(t *testing.T) {
+		c := newImageRequestContext(t, "async=true", "application/json", `{"prompt":"cat"}`)
+		common.SetContextKey(c, constant.ContextKeyChannelBaseUrl, "https://mirror.example.com")
+		common.SetContextKey(c, constant.ContextKeyChannelOtherSetting, dto.ChannelOtherSettings{AsyncImageProvider: "none"})
+		assert.False(t, ShouldWrapSyncImageAsTask(c))
+	})
+
+	t.Run("native async upstream is not wrapped", func(t *testing.T) {
 		c := newImageRequestContext(t, "async=true", "application/json", `{"prompt":"cat"}`)
 		common.SetContextKey(c, constant.ContextKeyChannelBaseUrl, "https://toapis.cn")
-		assert.False(t, IsSyncImageTaskRequest(c))
+		assert.False(t, ShouldWrapSyncImageAsTask(c))
 	})
 
 	t.Run("platform resolves for sync_task", func(t *testing.T) {
@@ -146,7 +169,8 @@ func TestIsSyncImageTaskRequest(t *testing.T) {
 	})
 }
 
-func TestAsyncImagePlatformForRequest(t *testing.T) {	c := newImageRequestContext(t, "", "application/json", `{}`)
+func TestAsyncImagePlatformForRequest(t *testing.T) {
+	c := newImageRequestContext(t, "", "application/json", `{}`)
 
 	_, ok := AsyncImagePlatformForRequest(c)
 	assert.False(t, ok, "a channel without a recognisable upstream must not resolve to a platform")

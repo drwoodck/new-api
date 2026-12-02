@@ -143,14 +143,12 @@ func hostMatchesDomain(host, domain string) bool {
 }
 
 // ShouldUseAsyncImageTask reports whether this image request has to go through
-// the task pipeline: the client asked for task mode AND the selected channel
-// actually has an async upstream.
+// the task pipeline because the upstream itself serves tasks: the client asked
+// for task mode AND the selected channel has an async upstream.
 //
-// Both halves are required. The canvas image contract (relay_image_async_v1)
-// is async_poll and sends `?async=true`; the same contract serves synchronous
-// channels too (their first response already carries the image, so the client
-// short-circuits without polling), which is why such a channel must keep
-// ignoring the flag instead of being pushed into the task pipeline.
+// A client that asks for task mode on a merely *slow* channel is not handled
+// here — see ShouldWrapSyncImageAsTask, which wraps the synchronous call in the
+// same task envelope.
 //
 // Older canvas builds declared that contract sync and omitted the flag. They
 // then reach rejectSyncImageOnAsyncChannel and get 400 async_image_required —
@@ -159,16 +157,60 @@ func ShouldUseAsyncImageTask(c *gin.Context) bool {
 	return IsAsyncImageRequest(c) && AsyncImageProviderForRequest(c) != ""
 }
 
-// IsSyncImageTaskRequest reports whether the client asked for task mode on a
-// channel explicitly configured as a slow *synchronous* upstream
-// (`async_image_provider = "sync_task"`).
+// ShouldWrapSyncImageAsTask reports whether the client asked for task mode on a
+// channel whose upstream is only synchronous.
 //
 // Such a channel has no task API of its own, so the server wraps the ordinary
 // synchronous call in a background job and returns only a task id. That keeps
 // the request far below Cloudflare's 100-second origin timeout, which is what
 // produced 524s on 2–5 minute image models while the upstream kept generating.
-func IsSyncImageTaskRequest(c *gin.Context) bool {
-	return IsAsyncImageRequest(c) && AsyncImageProviderForRequest(c) == constant.AsyncImageProviderSyncTask
+//
+// The decision is keyed on the client's `async` flag, not on per-channel
+// configuration: the canvas image contract (relay_image_async_v1) always asks
+// for task mode, and the gateway used to honour that request only when someone
+// had remembered to configure the channel. Every model added afterwards then
+// silently fell back to a synchronous call and 524'd — the same failure coming
+// back after each "fix". Honouring the flag by default makes that impossible
+// for new models, new channels and new upstreams alike.
+//
+// `async_image_provider_models` (or the channel-level `async_image_provider`)
+// can still pin a model to `sync`/`none` to opt out and keep the inline path.
+func ShouldWrapSyncImageAsTask(c *gin.Context) bool {
+	if !IsAsyncImageRequest(c) {
+		return false
+	}
+	provider := AsyncImageProviderForRequest(c)
+	if provider != "" {
+		// A native async upstream has its own task API; only the explicit
+		// sync_task marker asks for the background-wrapped sync call.
+		return provider == constant.AsyncImageProviderSyncTask
+	}
+	return !asyncImageSyncOptOut(c)
+}
+
+// asyncImageSyncOptOut reports whether the operator explicitly pinned this
+// model (or the whole channel) to the plain synchronous pipeline.
+//
+// Only an explicit opt-out word counts. An empty or unknown value keeps the
+// default, which is to task-ify the call the client asked to be async.
+func asyncImageSyncOptOut(c *gin.Context) bool {
+	settings, hasSettings := common.GetContextKeyType[dto.ChannelOtherSettings](c, constant.ContextKeyChannelOtherSetting)
+	if !hasSettings {
+		return false
+	}
+	model := strings.TrimSpace(c.GetString("original_model"))
+	if model != "" {
+		if configured, ok := settings.AsyncImageProviderModels[model]; ok {
+			return isSyncOptOutWord(configured)
+		}
+	}
+	return isSyncOptOutWord(settings.AsyncImageProvider)
+}
+
+// isSyncOptOutWord reports whether a configured provider value means "keep the
+// synchronous pipeline" rather than naming an upstream implementation.
+func isSyncOptOutWord(configured string) bool {
+	return strings.TrimSpace(configured) != "" && explicitAsyncProvider(configured) == ""
 }
 
 // AsyncImagePlatformForRequest resolves the task platform for an async image
