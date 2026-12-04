@@ -8,15 +8,35 @@ import (
 	"gorm.io/gorm"
 )
 
-// MaxDevicesPerUser 是每个用户可同时绑定的设备(安装)数上限。
+// CanvasDeviceLimitUnlimited 表示不限制登录设备数量 —— 默认值(用户表 canvas_device_limit=0)。
 //
 // 设备身份 = install_id(随机 UUID v4,存本地 SQLite),不是硬件指纹 ——
 // 见计划决策 4:硬件指纹在依赖树里不存在,且防的是账号共享,与是否同一台机器
-// 无关,3 个并发安装就是 3 个槽位。反复重装会积累孤儿槽位,缓解手段是
-// 自助解绑(见 UnbindDevice)与设备列表上的 AccessedTime,不是硬件指纹。
-const MaxDevicesPerUser = 3
+// 无关。反复重装会积累孤儿槽位,缓解手段是自助解绑(见 UnbindDevice)与
+// 设备列表上的 AccessedTime,不是硬件指纹。
+//
+// 之所以用 0 而不是 -1:新列默认值必须让存量用户直接变成「不限制」,而 Go/MySQL
+// 的零值就是 0,不需要额外回填;负数一律按不限制处理。
+const CanvasDeviceLimitUnlimited = 0
 
-// ErrDeviceLimitReached 表示该用户已绑满 MaxDevicesPerUser 台设备。
+// CanvasDeviceLimitForUser 读取某个用户的画布登录设备上限。
+// 返回 0 表示不限制;用户不存在时也返回 0,由调用方的鉴权兜底。
+func CanvasDeviceLimitForUser(userId int) (int, error) {
+	var limit int
+	if err := DB.Model(&User{}).Where("id = ?", userId).Pluck("canvas_device_limit", &limit).Error; err != nil {
+		return 0, err
+	}
+	return normalizeCanvasDeviceLimit(limit), nil
+}
+
+func normalizeCanvasDeviceLimit(limit int) int {
+	if limit < 0 {
+		return CanvasDeviceLimitUnlimited
+	}
+	return limit
+}
+
+// ErrDeviceLimitReached 表示该用户已绑满自己的设备上限(users.canvas_device_limit)。
 var ErrDeviceLimitReached = errors.New("已达到设备数量上限")
 
 // DeviceBinding 记录一个用户安装(install_id)与其执行令牌(sk- key)的绑定关系。
@@ -57,7 +77,8 @@ type DeviceBinding struct {
 //
 // 计数与插入必须在同一事务里:先查后插不加事务保护的话,并发登录(比如画布
 // 在两个窗口同时打开)会在计数检查通过之后各自插入,一起突破上限。
-func BindDevice(userId int, installID, clientVersion string, tokenId int) (*DeviceBinding, error) {
+// deviceLimit 为该用户的设备上限;<=0 表示不限制,此时连计数查询都省掉。
+func BindDevice(userId int, installID, clientVersion string, tokenId int, deviceLimit int) (*DeviceBinding, error) {
 	var result *DeviceBinding
 	err := DB.Transaction(func(tx *gorm.DB) error {
 		now := common.GetTimestamp()
@@ -82,12 +103,15 @@ func BindDevice(userId int, installID, clientVersion string, tokenId int) (*Devi
 		}
 
 		// 未命中:同一事务内计数并判上限，避免并发登录突破上限。
-		var count int64
-		if countErr := tx.Model(&DeviceBinding{}).Where("user_id = ?", userId).Count(&count).Error; countErr != nil {
-			return countErr
-		}
-		if count >= MaxDevicesPerUser {
-			return ErrDeviceLimitReached
+		// 0/负数 = 不限制:跳过计数,直接插入。
+		if deviceLimit > 0 {
+			var count int64
+			if countErr := tx.Model(&DeviceBinding{}).Where("user_id = ?", userId).Count(&count).Error; countErr != nil {
+				return countErr
+			}
+			if count >= int64(deviceLimit) {
+				return ErrDeviceLimitReached
+			}
 		}
 
 		binding := &DeviceBinding{

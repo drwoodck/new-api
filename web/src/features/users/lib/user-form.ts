@@ -41,6 +41,7 @@ export const userFormSchema = z.object({
   quota_dollars: z.number().min(0).optional(),
   group: z.string().optional(),
   remark: z.string().optional(),
+  canvas_device_limit: z.number().int().min(0).optional(),
   admin_permissions: z
     .record(z.string(), z.record(z.string(), z.boolean()))
     .optional(),
@@ -60,6 +61,7 @@ export const USER_FORM_DEFAULT_VALUES: UserFormValues = {
   quota_dollars: 0,
   group: DEFAULT_GROUP,
   remark: '',
+  canvas_device_limit: 0, // 0 = 不限制
   // Filled against the backend catalog at render time; see UsersMutateDrawer.
   admin_permissions: {},
 }
@@ -81,6 +83,12 @@ export function transformFormDataToPayload(
     display_name: data.display_name || data.username,
     password: data.password || undefined,
   }
+
+  // 画布登录设备数上限:0 = 不限制,负数一律按不限制处理
+  payload.canvas_device_limit = Math.max(
+    0,
+    Math.trunc(data.canvas_device_limit ?? 0)
+  )
 
   const role = userId === undefined ? data.role || 1 : (data.role ?? 0)
 
@@ -121,6 +129,7 @@ export function transformUserToFormDefaults(user: User): UserFormValues {
     quota_dollars: quotaUnitsToDollars(user.quota),
     group: user.group || DEFAULT_GROUP,
     remark: user.remark || '',
+    canvas_device_limit: user.canvas_device_limit ?? 0,
     admin_permissions: user.admin_permissions ?? {},
   }
 }

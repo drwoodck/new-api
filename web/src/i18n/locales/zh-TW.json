@@ -649,6 +649,8 @@
     "Bind Telegram Account": "連結 Telegram 用戶",
     "Bind WeChat Account": "連結微信用戶",
     "Binding Information": "連結資訊",
+    "Canvas Device Limit": "畫布裝置數量限制",
+    "Maximum number of devices that can log in to the canvas with this account. 0 means unlimited.": "該帳號可同時登入畫布的裝置數上限。0 表示不限制（預設）。",
     "Binding successful!": "連結成功！",
     "Binding your {{provider}} account": "正在連結您的 {{provider}} 賬號",
     "Binding...": "連結中...",

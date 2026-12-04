@@ -649,6 +649,8 @@
     "Bind Telegram Account": "Liên kết tài khoản Telegram",
     "Bind WeChat Account": "Liên kết tài khoản WeChat",
     "Binding Information": "Thông tin Ràng buộc",
+    "Canvas Device Limit": "Giới hạn thiết bị cho canvas",
+    "Maximum number of devices that can log in to the canvas with this account. 0 means unlimited.": "Số thiết bị tối đa có thể đăng nhập canvas bằng tài khoản này. 0 nghĩa là không giới hạn.",
     "Binding successful!": "Liên kết thành công!",
     "Binding your {{provider}} account": "Đang liên kết tài khoản {{provider}} của bạn",
     "Binding...": "Đang liên kết...",

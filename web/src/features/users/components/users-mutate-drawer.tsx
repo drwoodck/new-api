@@ -346,6 +346,39 @@ export function UsersMutateDrawer({
                     </FormItem>
                   )}
                 />
+
+                <FormField
+                  control={form.control}
+                  name='canvas_device_limit'
+                  render={({ field }) => (
+                    <FormItem>
+                      <FormLabel>{t('Canvas Device Limit')}</FormLabel>
+                      <FormControl>
+                        <Input
+                          type='number'
+                          min={0}
+                          step={1}
+                          value={field.value ?? 0}
+                          onChange={(event) => {
+                            const parsed = Number.parseInt(
+                              event.target.value,
+                              10
+                            )
+                            field.onChange(
+                              Number.isNaN(parsed) ? 0 : Math.max(0, parsed)
+                            )
+                          }}
+                        />
+                      </FormControl>
+                      <FormDescription>
+                        {t(
+                          'Maximum number of devices that can log in to the canvas with this account. 0 means unlimited.'
+                        )}
+                      </FormDescription>
+                      <FormMessage />
+                    </FormItem>
+                  )}
+                />
               </SideDrawerSection>
 
               {/* Group & Quota Settings (Update only) */}

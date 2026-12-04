@@ -17,7 +17,7 @@ func setupDeviceTestDB(t *testing.T) {
 	dsn := fmt.Sprintf("file:device_binding_%s?mode=memory&cache=private", t.Name())
 	db, err := gorm.Open(sqlite.Open(dsn), &gorm.Config{})
 	require.NoError(t, err)
-	require.NoError(t, db.AutoMigrate(&DeviceBinding{}, &Token{}))
+	require.NoError(t, db.AutoMigrate(&DeviceBinding{}, &Token{}, &User{}))
 
 	// package 级 DB 是 TestMain 建的共享实例，装了 User/UserSession/Task 等一整套表——
 	// 本包其它文件的测试直接假设它一直在。换成这里的私有库前必须存一份，
@@ -40,7 +40,7 @@ func setupDeviceTestDB(t *testing.T) {
 func TestBindDeviceIsIdempotentPerInstall(t *testing.T) {
 	setupDeviceTestDB(t)
 	for i := 0; i < 5; i++ {
-		_, err := BindDevice(1, "install-a", "0.1.22", 100)
+		_, err := BindDevice(1, "install-a", "0.1.22", 100, CanvasDeviceLimitUnlimited)
 		if err != nil {
 			t.Fatalf("第 %d 次绑定失败: %v", i+1, err)
 		}
@@ -54,15 +54,15 @@ func TestBindDeviceIsIdempotentPerInstall(t *testing.T) {
 	}
 }
 
-// 上限 3 台 —— 第 4 个**不同** install_id 必须被拒
+// 用户上限 3 台 —— 第 4 个**不同** install_id 必须被拒
 func TestBindDeviceEnforcesLimit(t *testing.T) {
 	setupDeviceTestDB(t)
 	for _, id := range []string{"i1", "i2", "i3"} {
-		if _, err := BindDevice(1, id, "0.1.22", 100); err != nil {
+		if _, err := BindDevice(1, id, "0.1.22", 100, 3); err != nil {
 			t.Fatalf("%s 应能绑定: %v", id, err)
 		}
 	}
-	_, err := BindDevice(1, "i4", "0.1.22", 100)
+	_, err := BindDevice(1, "i4", "0.1.22", 100, 3)
 	if !errors.Is(err, ErrDeviceLimitReached) {
 		t.Errorf("第 4 台应返回 ErrDeviceLimitReached,得到 %v", err)
 	}
@@ -72,12 +72,12 @@ func TestBindDeviceEnforcesLimit(t *testing.T) {
 func TestDeviceLimitIsPerUser(t *testing.T) {
 	setupDeviceTestDB(t)
 	for _, id := range []string{"i1", "i2", "i3"} {
-		if _, err := BindDevice(1, id, "0.1.22", 100); err != nil {
+		if _, err := BindDevice(1, id, "0.1.22", 100, 3); err != nil {
 			t.Fatalf("%s 应能绑定: %v", id, err)
 		}
 	}
-	// 另一个用户仍应能绑
-	if _, err := BindDevice(2, "i1", "0.1.22", 200); err != nil {
+	// 另一个用户仍应能绑(它自己的上限是 0 = 不限制)
+	if _, err := BindDevice(2, "i1", "0.1.22", 200, 0); err != nil {
 		t.Errorf("用户 2 不该受用户 1 的上限影响: %v", err)
 	}
 }
@@ -86,14 +86,14 @@ func TestDeviceLimitIsPerUser(t *testing.T) {
 func TestUnbindFreesASlot(t *testing.T) {
 	setupDeviceTestDB(t)
 	for _, id := range []string{"i1", "i2", "i3"} {
-		if _, err := BindDevice(1, id, "0.1.22", 100); err != nil {
+		if _, err := BindDevice(1, id, "0.1.22", 100, 3); err != nil {
 			t.Fatalf("%s 应能绑定: %v", id, err)
 		}
 	}
 	if err := UnbindDevice(1, "i2"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := BindDevice(1, "i4", "0.1.22", 100); err != nil {
+	if _, err := BindDevice(1, "i4", "0.1.22", 100, 3); err != nil {
 		t.Errorf("解绑后应能绑新设备: %v", err)
 	}
 }
@@ -101,7 +101,7 @@ func TestUnbindFreesASlot(t *testing.T) {
 // 不能解绑别人的设备
 func TestUnbindRejectsForeignInstall(t *testing.T) {
 	setupDeviceTestDB(t)
-	if _, err := BindDevice(1, "i1", "0.1.22", 100); err != nil {
+	if _, err := BindDevice(1, "i1", "0.1.22", 100, 0); err != nil {
 		t.Fatal(err)
 	}
 	if err := UnbindDevice(2, "i1"); err == nil {
@@ -119,7 +119,7 @@ func TestUnbindDeletesAssociatedToken(t *testing.T) {
 	token := &Token{UserId: 1, Key: "test-device-token-key"}
 	require.NoError(t, DB.Create(token).Error)
 
-	_, err := BindDevice(1, "i1", "0.1.22", token.Id)
+	_, err := BindDevice(1, "i1", "0.1.22", token.Id, 0)
 	require.NoError(t, err)
 
 	require.NoError(t, UnbindDevice(1, "i1"))
@@ -129,4 +129,37 @@ func TestUnbindDeletesAssociatedToken(t *testing.T) {
 	if count != 0 {
 		t.Errorf("解绑设备应连带删除关联的 token,但 token 仍存在")
 	}
+}
+
+// 默认(上限 0)不限制设备数量 —— 这是新的默认行为:
+// 画布账号不再被硬编码的 3 台上限卡住。
+func TestBindDeviceUnlimitedByDefault(t *testing.T) {
+	setupDeviceTestDB(t)
+	for i := 0; i < 8; i++ {
+		if _, err := BindDevice(1, fmt.Sprintf("d%d", i), "0.1.22", 100, CanvasDeviceLimitUnlimited); err != nil {
+			t.Fatalf("默认不限制时第 %d 台不该被拒: %v", i+1, err)
+		}
+	}
+	devices, err := ListUserDevices(1)
+	require.NoError(t, err)
+	require.Len(t, devices, 8)
+}
+
+// 上限来自 users.canvas_device_limit;负数与不存在的用户都按不限制处理
+func TestCanvasDeviceLimitForUser(t *testing.T) {
+	setupDeviceTestDB(t)
+	require.NoError(t, DB.Create(&User{Id: 42, Username: "u42", Password: "x", AffCode: "aff42", CanvasDeviceLimit: 5}).Error)
+
+	limit, err := CanvasDeviceLimitForUser(42)
+	require.NoError(t, err)
+	require.Equal(t, 5, limit)
+
+	require.NoError(t, DB.Model(&User{}).Where("id = ?", 42).Update("canvas_device_limit", -3).Error)
+	limit, err = CanvasDeviceLimitForUser(42)
+	require.NoError(t, err)
+	require.Equal(t, 0, limit, "负数必须按不限制处理")
+
+	limit, err = CanvasDeviceLimitForUser(999)
+	require.NoError(t, err)
+	require.Equal(t, 0, limit, "不存在的用户按不限制,由鉴权兜底")
 }

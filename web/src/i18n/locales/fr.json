@@ -649,6 +649,8 @@
     "Bind Telegram Account": "Lier le compte Telegram",
     "Bind WeChat Account": "Lier le compte WeChat",
     "Binding Information": "Informations de liaison",
+    "Canvas Device Limit": "Limite d'appareils pour le canvas",
+    "Maximum number of devices that can log in to the canvas with this account. 0 means unlimited.": "Nombre maximal d'appareils pouvant se connecter au canvas avec ce compte. 0 signifie illimité.",
     "Binding successful!": "Liaison réussie !",
     "Binding your {{provider}} account": "Liaison de votre compte {{provider}}",
     "Binding...": "Liaison en cours...",

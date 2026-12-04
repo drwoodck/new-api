@@ -93,7 +93,7 @@ type deviceBindRequest struct {
 // 必须带上已绑设备列表(含 AccessedTime),否则用户看到「已达 3 台上限」却不知道
 // 该解绑哪一个 —— 这是决策 4 明确接受的代价(反复重装会积累孤儿槽位)的兜底措施,
 // 缓解手段就是让用户能自助解绑,而自助解绑的前提是能看到列表。
-func deviceLimitReachedResponse(c *gin.Context, userId int) {
+func deviceLimitReachedResponse(c *gin.Context, userId int, limit int) {
 	devices, err := model.ListUserDevices(userId)
 	if err != nil {
 		common.ApiError(c, err)
@@ -104,7 +104,7 @@ func deviceLimitReachedResponse(c *gin.Context, userId int) {
 		"code":    "DEVICE_LIMIT_REACHED",
 		"message": "已达到设备数量上限，请解绑不再使用的设备后重试。重新安装会占用新的设备槽位，不会自动释放旧槽位。",
 		"data": gin.H{
-			"limit":   model.MaxDevicesPerUser,
+			"limit":   limit,
 			"devices": buildDeviceInfos(devices),
 		},
 	})
@@ -135,10 +135,17 @@ func BindCanvasDevice(c *gin.Context) {
 	userId := c.GetInt("id")
 	tokenId := c.GetInt("token_id")
 
-	binding, err := model.BindDevice(userId, req.InstallID, req.ClientVersion, tokenId)
+	// 上限按用户读:0/负数 = 不限制(默认)。读失败按错误返回,不静默放行。
+	deviceLimit, err := model.CanvasDeviceLimitForUser(userId)
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+
+	binding, err := model.BindDevice(userId, req.InstallID, req.ClientVersion, tokenId, deviceLimit)
 	if err != nil {
 		if errors.Is(err, model.ErrDeviceLimitReached) {
-			deviceLimitReachedResponse(c, userId)
+			deviceLimitReachedResponse(c, userId, deviceLimit)
 			return
 		}
 		common.ApiError(c, err)

@@ -35,7 +35,7 @@ func setupDeviceControllerTestDB(t *testing.T) *gorm.DB {
 	require.NoError(t, err)
 	model.DB = db
 
-	require.NoError(t, db.AutoMigrate(&model.DeviceBinding{}, &model.Token{}))
+	require.NoError(t, db.AutoMigrate(&model.DeviceBinding{}, &model.Token{}, &model.User{}))
 
 	t.Cleanup(func() {
 		model.DB = originalDB
@@ -45,6 +45,19 @@ func setupDeviceControllerTestDB(t *testing.T) *gorm.DB {
 		}
 	})
 	return db
+}
+
+// seedDeviceTestUser 建一条用户记录 —— 上限现在从 users.canvas_device_limit 读,
+// 控制器用例必须先把用户和它的上限准备好。AffCode 是唯一索引,必须逐用户唯一。
+func seedDeviceTestUser(t *testing.T, id int, deviceLimit int) {
+	t.Helper()
+	require.NoError(t, model.DB.Create(&model.User{
+		Id:                id,
+		Username:          fmt.Sprintf("device-user-%d", id),
+		Password:          "test-password",
+		AffCode:           fmt.Sprintf("device-aff-%d", id),
+		CanvasDeviceLimit: deviceLimit,
+	}).Error)
 }
 
 type deviceListResponse struct {
@@ -64,9 +77,11 @@ type deviceLimitResponse struct {
 func TestGetUserDevicesReturnsOwnDevicesOnly(t *testing.T) {
 	setupDeviceControllerTestDB(t)
 
-	_, err := model.BindDevice(1, "install-a", "0.1.22", 100)
+	seedDeviceTestUser(t, 1, 0)
+	seedDeviceTestUser(t, 2, 0)
+	_, err := model.BindDevice(1, "install-a", "0.1.22", 100, 0)
 	require.NoError(t, err)
-	_, err = model.BindDevice(2, "install-b", "0.1.22", 200)
+	_, err = model.BindDevice(2, "install-b", "0.1.22", 200, 0)
 	require.NoError(t, err)
 
 	recorder := httptest.NewRecorder()
@@ -87,7 +102,8 @@ func TestGetUserDevicesReturnsOwnDevicesOnly(t *testing.T) {
 func TestDeleteUserDeviceRejectsForeignInstall(t *testing.T) {
 	setupDeviceControllerTestDB(t)
 
-	_, err := model.BindDevice(1, "install-a", "0.1.22", 100)
+	seedDeviceTestUser(t, 1, 0)
+	_, err := model.BindDevice(1, "install-a", "0.1.22", 100, 0)
 	require.NoError(t, err)
 
 	recorder := httptest.NewRecorder()
@@ -106,7 +122,8 @@ func TestDeleteUserDeviceRejectsForeignInstall(t *testing.T) {
 func TestDeleteUserDeviceUnbindsOwnDevice(t *testing.T) {
 	setupDeviceControllerTestDB(t)
 
-	_, err := model.BindDevice(1, "install-a", "0.1.22", 0)
+	seedDeviceTestUser(t, 1, 0)
+	_, err := model.BindDevice(1, "install-a", "0.1.22", 0, 0)
 	require.NoError(t, err)
 
 	recorder := httptest.NewRecorder()
@@ -125,9 +142,10 @@ func TestDeleteUserDeviceUnbindsOwnDevice(t *testing.T) {
 
 func TestBindCanvasDeviceAtLimitReturnsActionableDeviceList(t *testing.T) {
 	setupDeviceControllerTestDB(t)
+	seedDeviceTestUser(t, 1, 3)
 
 	for _, id := range []string{"i1", "i2", "i3"} {
-		_, err := model.BindDevice(1, id, "0.1.22", 0)
+		_, err := model.BindDevice(1, id, "0.1.22", 0, 3)
 		require.NoError(t, err)
 	}
 
@@ -146,7 +164,7 @@ func TestBindCanvasDeviceAtLimitReturnsActionableDeviceList(t *testing.T) {
 	require.NoError(t, json.Unmarshal(recorder.Body.Bytes(), &resp))
 	require.False(t, resp.Success)
 	require.Equal(t, "DEVICE_LIMIT_REACHED", resp.Code)
-	require.Equal(t, model.MaxDevicesPerUser, resp.Data.Limit)
+	require.Equal(t, 3, resp.Data.Limit, "上限必须回显该用户的实际设置")
 	require.Len(t, resp.Data.Devices, 3, "达到上限的响应必须带上已绑设备列表，否则用户不知道该解绑哪一个")
 }
 

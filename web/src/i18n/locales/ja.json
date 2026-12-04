@@ -649,6 +649,8 @@
     "Bind Telegram Account": "Telegram連携",
     "Bind WeChat Account": "WeChatアカウント連携",
     "Binding Information": "連携情報",
+    "Canvas Device Limit": "キャンバスデバイス数制限",
+    "Maximum number of devices that can log in to the canvas with this account. 0 means unlimited.": "このアカウントで同時にキャンバスへログインできるデバイス数の上限です。0 は無制限を意味します。",
     "Binding successful!": "紐付けが成功しました！",
     "Binding your {{provider}} account": "{{provider}} アカウントをバインド中",
     "Binding...": "連携中...",

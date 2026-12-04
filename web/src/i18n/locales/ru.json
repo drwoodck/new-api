@@ -649,6 +649,8 @@
     "Bind Telegram Account": "Привязать аккаунт Telegram",
     "Bind WeChat Account": "Привязка аккаунта WeChat",
     "Binding Information": "Информация о привязке",
+    "Canvas Device Limit": "Лимит устройств для холста",
+    "Maximum number of devices that can log in to the canvas with this account. 0 means unlimited.": "Максимальное число устройств, которые могут одновременно войти в холст с этого аккаунта. 0 — без ограничений.",
     "Binding successful!": "Привязка успешна!",
     "Binding your {{provider}} account": "Привязка вашего аккаунта {{provider}}",
     "Binding...": "Привязка...",
