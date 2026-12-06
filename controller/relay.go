@@ -654,8 +654,84 @@ func RelayTask(c *gin.Context) {
 	}
 
 	if taskErr != nil {
+		// 提交失败也要留痕：上游往往在我们发出请求的最开始就建了任务行，
+		// 只回一个 4xx/5xx 会让这单在任务日志里彻底消失（见 recordFailedTask）。
+		recordFailedTask(c, relayInfo, taskErr)
 		respondTaskError(c, taskErr)
 	}
+}
+
+// recordFailedTask 把一次「已经打到上游、但没成功」的提交写进任务表。
+//
+// 任务行原来只在提交成功后才插入（见 RelayTask 的成功分支），可上游通常在我们
+// 发出请求的最开始就建了任务行：paipu 这类中转站先建任务、再由渠道调厂商，厂商
+// 拒绝时它们把任务标成 FAILURE 并回 400。于是上游有任务、我们一张行都没有 ——
+// 任务日志、用户任务列表、账单全都查不到这单，只能靠 stdout 里一行 [ERR] 对账。
+// （线上实例：2026-12-06 的 task_sfbjAjSL7hi5nkkks3D9qKwRaVYAacyR，11 张参考图
+// 被上游拒绝，本地零记录。）
+//
+// 只记录非本地错误：本地校验、额度、选渠道失败时请求根本没发出去，上游不可能
+// 有任务，把它们塞进任务表只会让任务日志失真。
+//
+// 失败行是终态（status=FAILURE、progress=100%、quota=0）：轮询只捞非终态
+// （model.GetAllUnFinishSyncTasks），并发计数只数 QUEUED/SUBMITTED/IN_PROGRESS，
+// 所以它不会被再次提交、不占用户并发位；预扣已在 RelayTask 的 defer 里退过，
+// 这里不再动账。
+func recordFailedTask(c *gin.Context, relayInfo *relaycommon.RelayInfo, taskErr *taskdto.TaskError) {
+	if relayInfo == nil || taskErr == nil || taskErr.LocalError {
+		return
+	}
+	// 与 RelayTaskSubmit 的解析顺序保持一致：路由显式指定的 platform 优先，
+	// 否则按渠道类型（异步生图再按渠道配置的上游）推断。
+	platform := constant.TaskPlatform(c.GetString("platform"))
+	if platform == "" {
+		platform = relay.GetTaskPlatform(c)
+	}
+	if platform == "" {
+		return
+	}
+
+	task := model.InitTask(platform, relayInfo)
+	// 复用本次提交预生成的公开 ID：客户端虽然没拿到，但它已经出现在上游日志和
+	// 我们的排查线索里，再生成一个新 ID 只会让对账多一层映射。
+	if relayInfo.PublicTaskID != "" {
+		task.TaskID = relayInfo.PublicTaskID
+	}
+	now := time.Now().Unix()
+	task.Status = model.TaskStatusFailure
+	task.Progress = "100%"
+	task.SubmitTime = now
+	task.FinishTime = now
+	task.Action = relayInfo.Action
+	task.Quota = 0
+	task.FailReason = failedTaskFailReason(taskErr)
+	task.PrivateData.TokenId = relayInfo.TokenId
+	task.PrivateData.BillingSource = relayInfo.BillingSource
+	task.PrivateData.SubscriptionId = relayInfo.SubscriptionId
+	task.PrivateData.NodeName = common.NodeName
+	if err := task.Insert(); err != nil {
+		common.SysError("insert failed task error: " + err.Error())
+	}
+}
+
+// failedTaskFailReason 生成失败任务的 fail_reason。
+//
+// 4xx 是上游明确的拒绝（参数、素材、鉴权、余额…），原样保留上游原话即可。
+// 其余情况（请求层失败、超时、5xx、响应解析失败）意味着上游可能已经建了任务、
+// 甚至已经出片，只是我们没拿到可用响应 —— 这类必须显式标注，否则人工对账时
+// 会被当成「上游没收到」，白白放过上游已经产生的成本。
+func failedTaskFailReason(taskErr *taskdto.TaskError) string {
+	message := strings.TrimSpace(taskErr.Message)
+	if message == "" {
+		message = strings.TrimSpace(taskErr.Code)
+	}
+	if message == "" {
+		message = "提交失败"
+	}
+	if taskErr.StatusCode >= 400 && taskErr.StatusCode < 500 {
+		return message
+	}
+	return "[上游结果未知，可能已建任务] " + message
 }
 
 // respondTaskError 统一输出 Task 错误响应（含 429 限流提示改写）
