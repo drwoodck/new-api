@@ -2024,6 +2024,7 @@
     "Filter by username": "Filter by username",
     "Filter by username, name or email...": "Filter by username, name or email...",
     "Filter Dashboard Models": "Filter Dashboard Models",
+    "Filtered {{shown}} of {{total}} models": "Filtered {{shown}} of {{total}} models",
     "Filter models by provider, group, type, endpoint, and tags.": "Filter models by provider, group, type, endpoint, and tags.",
     "Filter models by type, endpoint, vendor, group and tags": "Filter models by type, endpoint, vendor, group and tags",
     "Filter models...": "Filter models...",

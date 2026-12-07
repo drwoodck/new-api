@@ -63,6 +63,46 @@ func GetGroupEnabledModels(group string) ([]string, error) {
 	return models, nil
 }
 
+// ModelChannelRef 是一个正在为某模型供能的渠道(id + 名称),供管理端按渠道
+// 筛选目录行时做行匹配。只含启用中的渠道,判据与 GetEnabledModels 逐字一致。
+type ModelChannelRef struct {
+	ChannelId   int
+	ChannelName string
+}
+
+// GetEnabledModelChannelRefs 一次查出「模型 → 启用渠道」的全量映射。
+//
+// 与 GetModelEnableGroups 的分组缓存刻意分开:分组缓存里只有 group 名,回答不了
+// 「这个模型到底走哪条渠道」。总览接口一次取全量再按模型回填,避免 N 个模型
+// 各查一次(N×1 查询)。
+func GetEnabledModelChannelRefs() (map[string][]ModelChannelRef, error) {
+	var rows []struct {
+		Model       string
+		ChannelId   int
+		ChannelName string
+	}
+	// GROUP BY 而不是 DISTINCT:同一个渠道可能以多个分组出现在 abilities 里,
+	// 这里要的是「模型 × 渠道」去重,不是整行去重。三个库都支持这种写法。
+	err := DB.Table("abilities").
+		Select("abilities.model AS model, abilities.channel_id AS channel_id, channels.name AS channel_name").
+		Joins("INNER JOIN channels ON abilities.channel_id = channels.id").
+		Where("abilities.enabled = ? AND channels.status = ?", true, 1).
+		Group("abilities.model, abilities.channel_id, channels.name").
+		Scan(&rows).Error
+	if err != nil {
+		return nil, err
+	}
+
+	refs := make(map[string][]ModelChannelRef, len(rows))
+	for _, row := range rows {
+		refs[row.Model] = append(refs[row.Model], ModelChannelRef{
+			ChannelId:   row.ChannelId,
+			ChannelName: row.ChannelName,
+		})
+	}
+	return refs, nil
+}
+
 func GetEnabledModels() []string {
 	var models []string
 	// Find distinct models from enabled abilities with enabled channels (status = 1)

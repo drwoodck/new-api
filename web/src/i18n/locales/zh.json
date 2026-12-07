@@ -2024,6 +2024,7 @@
     "Filter by username": "按用户名筛选",
     "Filter by username, name or email...": "按用户名、姓名或邮箱筛选...",
     "Filter Dashboard Models": "筛选仪表板模型",
+    "Filtered {{shown}} of {{total}} models": "已筛选 {{shown}} / 共 {{total}} 个模型",
     "Filter models by provider, group, type, endpoint, and tags.": "按供应商、分组、类型、端点和标签筛选模型。",
     "Filter models by type, endpoint, vendor, group and tags": "按类型、端点、供应商、分组和标签筛选模型",
     "Filter models...": "筛选模型...",

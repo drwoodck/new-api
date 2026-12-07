@@ -24,10 +24,6 @@ import { toast } from 'sonner'
 
 import { ConfirmDialog } from '@/components/confirm-dialog'
 import { Button } from '@/components/ui/button'
-import {
-  NativeSelect,
-  NativeSelectOption,
-} from '@/components/ui/native-select'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import {
   exportExcel,
@@ -44,26 +40,26 @@ import {
 import { ModelMetadataPanel } from '../model-metadata/model-metadata-panel'
 import { getCanvasCatalogModel } from './api'
 import { CanvasCatalogFormDialog } from './components/canvas-catalog-form-dialog'
-import { GroupProviderPolicyPanel } from './components/group-provider-policy-panel'
 import {
   CanvasCatalogOverviewTable,
   formatOverviewStatus,
 } from './components/canvas-catalog-overview-table'
-import { formatOverviewGroupPrice } from './lib/overview-price-format'
-import {
-  matchesOverviewStatusFilter,
-  type CatalogStatusFilter,
-} from './components/overview-status-filter'
-import {
-  matchesQuery,
-  TableSearchInput,
-} from './components/table-search-input'
+import { GroupProviderPolicyPanel } from './components/group-provider-policy-panel'
+import { OverviewFilterBar } from './components/overview-filter-bar'
+import { matchesQuery } from './components/table-search-input'
 import { useCanvasCatalogOverview } from './hooks/use-canvas-catalog'
 import {
   useBatchUpdateCanvasCatalogEnabled,
   useDeleteCanvasCatalogModel,
   useUpdateCanvasCatalogModel,
 } from './hooks/use-canvas-catalog-mutations'
+import {
+  EMPTY_CATALOG_FILTERS,
+  hasActiveCatalogFilters,
+  matchesCatalogFilters,
+  type CatalogFilters,
+} from './lib/overview-filters'
+import { formatOverviewGroupPrice } from './lib/overview-price-format'
 import type { CanvasCatalogModelMeta, CanvasCatalogOverviewRow } from './types'
 
 // 编辑对话框「当前计费(自动文案)」预览行:多分组用「 · 」连接。单分组文案
@@ -200,36 +196,38 @@ export function CanvasCatalogSection() {
     }
   }, [metadataRows])
 
-  // 两个页签各用各的搜索词 —— 它们看的是两批不相干的模型,共用一份查询
-  // 会让「切过去发现上一条搜索还生效」变成常态。状态筛选同理,而且两个
-  // 页签的档位本就不同(未配置页签没有目录条目,只有模型启用/停用),
-  // 共用一份状态还会出现「带着『目录上架』切页签、表格被筛成空」的怪相。
+  // 两个页签各用各的搜索词与筛选条件 —— 它们看的是两批不相干的模型,共用一份
+  // 查询会让「切过去发现上一条搜索还生效」变成常态。状态档位本就不同(未配置
+  // 页签没有目录条目,只有模型启用/停用),共用一份还会出现「带着『目录上架』
+  // 切页签、表格被筛成空」的怪相。
   const [configuredQuery, setConfiguredQuery] = useState('')
   const [unconfiguredQuery, setUnconfiguredQuery] = useState('')
-  const [configuredStatus, setConfiguredStatus] =
-    useState<CatalogStatusFilter>('all')
-  const [unconfiguredStatus, setUnconfiguredStatus] =
-    useState<CatalogStatusFilter>('all')
+  const [configuredFilters, setConfiguredFilters] = useState<CatalogFilters>(
+    EMPTY_CATALOG_FILTERS
+  )
+  const [unconfiguredFilters, setUnconfiguredFilters] =
+    useState<CatalogFilters>(EMPTY_CATALOG_FILTERS)
 
   // 过滤只作用于表格内容,页签上的计数仍取全量:计数代表「这一类有多少个」,
-  // 搜索时跟着变会让人以为数据被删了。搜索与状态筛选是「且」的关系。
+  // 搜索/筛选时跟着变会让人以为数据被删了。搜索与四组筛选之间是「且」的关系,
+  // 四组筛选彼此之间也是「且」(见 matchesCatalogFilters)。
   const visibleConfigured = useMemo(
     () =>
       configured.filter(
         (row) =>
           overviewRowMatches(configuredQuery, row) &&
-          matchesOverviewStatusFilter(configuredStatus, 'configured', row)
+          matchesCatalogFilters(configuredFilters, 'configured', row)
       ),
-    [configured, configuredQuery, configuredStatus]
+    [configured, configuredQuery, configuredFilters]
   )
   const visibleUnconfigured = useMemo(
     () =>
       unconfigured.filter(
         (row) =>
           overviewRowMatches(unconfiguredQuery, row) &&
-          matchesOverviewStatusFilter(unconfiguredStatus, 'unconfigured', row)
+          matchesCatalogFilters(unconfiguredFilters, 'unconfigured', row)
       ),
-    [unconfigured, unconfiguredQuery, unconfiguredStatus]
+    [unconfigured, unconfiguredQuery, unconfiguredFilters]
   )
 
   const handleCreate = () => {
@@ -363,10 +361,7 @@ export function CanvasCatalogSection() {
     // `flex-1 min-h-0` 但**不是 flex 容器**,子元素高度由内容决定 ——
     // 不给这一层确定高度,下面的 flex-1/overflow-y-auto 全落空,内容
     // 会被外层 overflow-hidden 直接裁掉(表现为「显示不全且不能滚」)。
-    <SettingsSection
-      title={t('画布模型目录')}
-      className='h-full min-h-0'
-    >
+    <SettingsSection title={t('画布模型目录')} className='h-full min-h-0'>
       <Tabs
         value={activeTab}
         onValueChange={(value) =>
@@ -428,36 +423,15 @@ export function CanvasCatalogSection() {
           <p className='text-muted-foreground text-sm'>
             {t('画布客户端通过 /api/canvas/catalog 拉取以下条目。')}
           </p>
-          <div className='flex items-center gap-2'>
-            <TableSearchInput
-              value={configuredQuery}
-              onChange={setConfiguredQuery}
-              placeholder={t('搜索模型名 / 显示名 / 说明 / 分组')}
-              clearLabel={t('清除搜索')}
-            />
-            <NativeSelect
-              size='sm'
-              value={configuredStatus}
-              onChange={(event) =>
-                setConfiguredStatus(event.target.value as CatalogStatusFilter)
-              }
-              aria-label={t('按状态筛选')}
-            >
-              <NativeSelectOption value='all'>{t('全部状态')}</NativeSelectOption>
-              <NativeSelectOption value='listed'>
-                {t('目录上架')}
-              </NativeSelectOption>
-              <NativeSelectOption value='unlisted'>
-                {t('目录下架')}
-              </NativeSelectOption>
-              <NativeSelectOption value='model_enabled'>
-                {t('模型启用')}
-              </NativeSelectOption>
-              <NativeSelectOption value='model_disabled'>
-                {t('模型停用')}
-              </NativeSelectOption>
-            </NativeSelect>
-          </div>
+          <OverviewFilterBar
+            mode='configured'
+            rows={configured}
+            query={configuredQuery}
+            onQueryChange={setConfiguredQuery}
+            filters={configuredFilters}
+            onFiltersChange={setConfiguredFilters}
+            shownCount={visibleConfigured.length}
+          />
           {selectedConfiguredIds.length > 0 && (
             <div className='flex items-center gap-2'>
               <span className='text-muted-foreground text-sm'>
@@ -501,7 +475,8 @@ export function CanvasCatalogSection() {
             selectedIds={selectedConfiguredIds}
             onSelectedChange={setSelectedConfiguredIds}
             emptyContent={
-              configuredQuery.trim() === '' && configuredStatus === 'all'
+              configuredQuery.trim() === '' &&
+              !hasActiveCatalogFilters(configuredFilters)
                 ? t('尚未有画布可用的模型。')
                 : t('没有匹配的模型。')
             }
@@ -523,37 +498,23 @@ export function CanvasCatalogSection() {
               '这些模型还没有画布目录配置(缺显示名或契约,画布同步时会跳过)。既包含已在中转站启用、只差目录配置的,也包含已在元信息页配过、但还没接渠道的。'
             )}
           </p>
-          <div className='flex items-center gap-2'>
-            <TableSearchInput
-              value={unconfiguredQuery}
-              onChange={setUnconfiguredQuery}
-              placeholder={t('搜索模型名 / 显示名 / 说明 / 分组')}
-              clearLabel={t('清除搜索')}
-            />
-            {/* 未配置页签的行没有目录条目,状态列也不显示上架徽标,
-                所以上架/下架两档不出现 —— 出现了只会筛出恒空的表。 */}
-            <NativeSelect
-              size='sm'
-              value={unconfiguredStatus}
-              onChange={(event) =>
-                setUnconfiguredStatus(event.target.value as CatalogStatusFilter)
-              }
-              aria-label={t('按状态筛选')}
-            >
-              <NativeSelectOption value='all'>{t('全部状态')}</NativeSelectOption>
-              <NativeSelectOption value='model_enabled'>
-                {t('模型启用')}
-              </NativeSelectOption>
-              <NativeSelectOption value='model_disabled'>
-                {t('模型停用')}
-              </NativeSelectOption>
-            </NativeSelect>
-          </div>
+          {/* 未配置页签没有目录条目,状态档位里不出现上架/下架 —— 由筛选栏按
+              mode 决定(见 STATUS_VALUES_BY_MODE),这里不再单独维护一份。 */}
+          <OverviewFilterBar
+            mode='unconfigured'
+            rows={unconfigured}
+            query={unconfiguredQuery}
+            onQueryChange={setUnconfiguredQuery}
+            filters={unconfiguredFilters}
+            onFiltersChange={setUnconfiguredFilters}
+            shownCount={visibleUnconfigured.length}
+          />
           <CanvasCatalogOverviewTable
             rows={visibleUnconfigured}
             mode='unconfigured'
             emptyContent={
-              unconfiguredQuery.trim() === '' && unconfiguredStatus === 'all'
+              unconfiguredQuery.trim() === '' &&
+              !hasActiveCatalogFilters(unconfiguredFilters)
                 ? t('所有已启用模型都已配置完成。')
                 : t('没有匹配的模型。')
             }

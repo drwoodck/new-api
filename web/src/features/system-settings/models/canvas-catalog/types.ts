@@ -62,6 +62,12 @@ export type CanvasCatalogOverviewRow = {
    * 后端已排序,因此两页对同一模型给出的顺序也一致。
    */
   enable_groups: string[]
+  /**
+   * 正在为这个模型供能的启用渠道,与 abilities/channels 同源(后端已按渠道 ID
+   * 升序排好)。管理端「按渠道筛选」拿它做行匹配 —— 只含启用中的渠道,停用或
+   * 删除的渠道不会出现在这里,因此按渠道筛出来的就是「现在真的能走这条渠道」。
+   */
+  channels: CanvasCatalogOverviewChannel[]
   contract: string
   capabilities: string
   catalog_enabled: boolean
@@ -69,6 +75,12 @@ export type CanvasCatalogOverviewRow = {
   ready: boolean
   group_pricing_enabled: boolean
   group_prices: CanvasCatalogOverviewGroupPrice[]
+}
+
+/** 一个为模型供能的启用渠道:筛选项按 id 取值、按「名称 (#id)」展示。 */
+export type CanvasCatalogOverviewChannel = {
+  id: number
+  name: string
 }
 
 /**

@@ -221,7 +221,11 @@ type canvasCatalogOverviewRow struct {
 	// EnableGroups 与元信息页「启用分组」列同源(abilities 缓存,见
 	// model.GetModelEnableGroups),两处必须一致 —— 它回答的是"哪些分组现在真的
 	// 能调用这个模型",与画布目录是否已配置无关。
-	EnableGroups        []string                          `json:"enable_groups"`
+	EnableGroups []string `json:"enable_groups"`
+	// Channels 回答的是"这个模型现在走哪些渠道",与 EnableGroups 是两个维度:
+	// 同一批渠道可以只在一个分组里供能,同一个分组也可以由多条渠道供能。
+	// 管理端「按渠道筛选」用它做行匹配,只回填启用中的渠道。
+	Channels            []canvasCatalogOverviewChannel    `json:"channels"`
 	Contract            string                            `json:"contract"`
 	Capabilities        string                            `json:"capabilities"`
 	CatalogEnabled      bool                              `json:"catalog_enabled"`
@@ -229,6 +233,12 @@ type canvasCatalogOverviewRow struct {
 	Ready               bool                              `json:"ready"`
 	GroupPricingEnabled bool                              `json:"group_pricing_enabled"`
 	GroupPrices         []canvasCatalogOverviewGroupPrice `json:"group_prices"`
+}
+
+// canvasCatalogOverviewChannel 是总览行里的一条「供能渠道」。
+type canvasCatalogOverviewChannel struct {
+	ID   int    `json:"id"`
+	Name string `json:"name"`
 }
 
 type canvasCatalogOverviewGroupPrice struct {
@@ -328,6 +338,13 @@ func buildOverviewGroupPrices(
 func GetCanvasCatalogOverviewAdmin(c *gin.Context) {
 	enabledNames := model.GetEnabledModels()
 
+	// 「模型 → 启用渠道」一次取全量再按模型回填,不在循环里逐模型查库。
+	channelRefs, err := model.GetEnabledModelChannelRefs()
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+
 	var modelRows []model.Model
 	if err := model.DB.Find(&modelRows).Error; err != nil {
 		common.ApiError(c, err)
@@ -388,10 +405,22 @@ func GetCanvasCatalogOverviewAdmin(c *gin.Context) {
 		cr, hasCatalog := catalogByRemoteID[name]
 
 		// 与元信息页同一个取值函数:两页的「启用分组」必须逐字一致,不能各算一遍。
+		// Channels 显式初始化成空切片而不是留 nil:Go 把 nil 切片 marshal 成
+		// null,前端拿到 null 再做 any(...) 会直接抛错、整页白屏(2026-12-03 事故)。
 		row := canvasCatalogOverviewRow{
 			ModelName:    name,
 			EnableGroups: model.GetModelEnableGroups(name),
+			Channels:     make([]canvasCatalogOverviewChannel, 0),
 		}
+		// 渠道按 ID 升序:同一模型的多条渠道来自 GROUP BY,不排序则每次刷新
+		// 顺序都可能变,管理端筛选下拉里的选项也会跟着跳。
+		for _, ref := range channelRefs[name] {
+			row.Channels = append(row.Channels, canvasCatalogOverviewChannel{
+				ID:   ref.ChannelId,
+				Name: ref.ChannelName,
+			})
+		}
+		sort.Slice(row.Channels, func(i, j int) bool { return row.Channels[i].ID < row.Channels[j].ID })
 		if hasModel {
 			row.ModelID = mm.Id
 			row.ModelStatus = mm.Status

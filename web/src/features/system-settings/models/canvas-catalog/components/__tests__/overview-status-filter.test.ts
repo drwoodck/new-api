@@ -37,6 +37,7 @@ function makeRow(overrides: {
     meta_display_name: '',
     description: '',
     enable_groups: [],
+    channels: [],
     contract: '',
     capabilities: '',
     catalog_enabled: overrides.catalog_enabled ?? true,
