@@ -71,3 +71,32 @@ func TestNotifyRefundObserver(t *testing.T) {
 	notifyRefundObserver(plain, info, 75000)
 	notifyRefundObserver(nil, info, 75000)
 }
+
+type stubFunding struct {
+	refunded bool
+}
+
+func (f *stubFunding) Source() string       { return BillingSourceWallet }
+func (f *stubFunding) PreConsume(int) error { return nil }
+func (f *stubFunding) Settle(int) error     { return nil }
+func (f *stubFunding) Refund() error        { f.refunded = true; return nil }
+
+// 请求在结算前失败时，Refund 要把「退了多少」交给观察者，任务类请求才能补日志。
+func TestBillingSessionRefundNotifiesObserver(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	observer := &recordingSettleObserver{}
+	c.Set(ContextKeyRefundObserver, observer)
+
+	info := &relaycommon.RelayInfo{UserId: 25, IsPlayground: true}
+	session := &BillingSession{
+		relayInfo:        info,
+		funding:          &stubFunding{},
+		preConsumedQuota: 30000,
+		tokenConsumed:    30000,
+	}
+	session.Refund(c)
+
+	assert.Equal(t, 30000, observer.refundQuota)
+	require.Same(t, info, observer.refundInfo)
+}
