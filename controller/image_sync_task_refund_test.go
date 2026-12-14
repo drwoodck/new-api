@@ -46,3 +46,19 @@ func TestSyncImageRefundTaskCarriesSettlementContext(t *testing.T) {
 	assert.Zero(t, task.Quota)
 	assert.Zero(t, task.PrivateData.TokenId)
 }
+
+// 退款只能拿一次结算结果：finish 阶段 panic 时 recover 会再调一次退款，
+// 第二次必须拿不到额度。
+func TestSyncImageSettleCaptureTakeOnce(t *testing.T) {
+	capture := &syncImageSettleCapture{}
+	info := &relaycommon.RelayInfo{TokenId: 7}
+	capture.ObserveSettle(30000, info)
+
+	quota, got := capture.take()
+	assert.Equal(t, 30000, quota)
+	assert.Same(t, info, got)
+
+	quota, got = capture.take()
+	assert.Zero(t, quota)
+	assert.Nil(t, got)
+}

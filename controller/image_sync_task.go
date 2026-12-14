@@ -222,10 +222,14 @@ func (c *syncImageSettleCapture) ObserveSettle(quota int, info *relaycommon.Rela
 	c.info = info
 }
 
-func (c *syncImageSettleCapture) settled() (int, *relaycommon.RelayInfo) {
+// take 取走本次结算结果并清空，保证同一个任务最多只退款一次
+// （finishSyncImageTask 若 panic，recover 分支会再调一次退款）。
+func (c *syncImageSettleCapture) take() (int, *relaycommon.RelayInfo) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.quota, c.info
+	quota, info := c.quota, c.info
+	c.quota, c.info = 0, nil
+	return quota, info
 }
 
 // refundSyncImageCharge 把「已结算但最终判定失败」的扣费退回。
@@ -234,7 +238,7 @@ func (c *syncImageSettleCapture) settled() (int, *relaycommon.RelayInfo) {
 // 用户和渠道用量，并写一条带 task_id 的退款日志，让用户在使用日志里能看到
 // 这笔退回。
 func refundSyncImageCharge(task *model.Task, capture *syncImageSettleCapture) {
-	quota, info := capture.settled()
+	quota, info := capture.take()
 	if task == nil || info == nil || quota <= 0 {
 		return
 	}
