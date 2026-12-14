@@ -530,7 +530,13 @@ func RelayTask(c *gin.Context) {
 	var taskErr *taskdto.TaskError
 	defer func() {
 		if taskErr != nil && relayInfo.Billing != nil {
+			refundCapture := &refundLogCapture{}
+			c.Set(service.ContextKeyRefundObserver, refundCapture)
 			relayInfo.Billing.Refund(c)
+			// 本地错误不会建任务行（recordFailedTask 同样跳过），别写一条找不到任务的退款日志
+			if quota, info := refundCapture.take(); !taskErr.LocalError && info != nil && quota > 0 {
+				recordTaskRefundLog(relayInfo.PublicTaskID, info, quota, failedTaskFailReason(taskErr))
+			}
 		}
 	}()
 

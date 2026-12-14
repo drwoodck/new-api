@@ -89,6 +89,10 @@ func (s *BillingSession) Refund(c *gin.Context) {
 	s.refunded = true
 	s.mu.Unlock()
 
+	// 先通知观察者：任务类请求要凭这次退款在使用日志里补一条退款记录。
+	// 退款本身在下面的 goroutine 里执行，失败会单独打 error 日志。
+	notifyRefundObserver(c, s.relayInfo, s.preConsumedQuota)
+
 	logger.LogInfo(c, fmt.Sprintf("用户 %d 请求失败, 返还预扣费（token_quota=%s, funding=%s）",
 		s.relayInfo.UserId,
 		logger.FormatQuota(s.tokenConsumed),

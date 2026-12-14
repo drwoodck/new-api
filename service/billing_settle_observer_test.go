@@ -12,13 +12,20 @@ import (
 )
 
 type recordingSettleObserver struct {
-	quota int
-	info  *relaycommon.RelayInfo
+	quota       int
+	info        *relaycommon.RelayInfo
+	refundQuota int
+	refundInfo  *relaycommon.RelayInfo
 }
 
 func (o *recordingSettleObserver) ObserveSettle(quota int, info *relaycommon.RelayInfo) {
 	o.quota = quota
 	o.info = info
+}
+
+func (o *recordingSettleObserver) ObserveRefund(quota int, info *relaycommon.RelayInfo) {
+	o.refundQuota = quota
+	o.refundInfo = info
 }
 
 func TestNotifySettleObserver(t *testing.T) {
@@ -41,4 +48,26 @@ func TestNotifySettleObserver(t *testing.T) {
 	plain, _ := gin.CreateTestContext(httptest.NewRecorder())
 	notifySettleObserver(plain, info, 30000)
 	notifySettleObserver(nil, info, 30000)
+}
+
+func TestNotifyRefundObserver(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	info := &relaycommon.RelayInfo{}
+	observer := &recordingSettleObserver{}
+	c.Set(ContextKeyRefundObserver, observer)
+
+	notifyRefundObserver(c, info, 75000)
+	require.Same(t, info, observer.refundInfo)
+	assert.Equal(t, 75000, observer.refundQuota)
+
+	// 没有退款额度（未预扣）时不通知
+	observer.refundQuota = 0
+	notifyRefundObserver(c, info, 0)
+	assert.Equal(t, 0, observer.refundQuota)
+
+	// 未注册观察者 / nil 上下文时保持静默
+	plain, _ := gin.CreateTestContext(httptest.NewRecorder())
+	notifyRefundObserver(plain, info, 75000)
+	notifyRefundObserver(nil, info, 75000)
 }

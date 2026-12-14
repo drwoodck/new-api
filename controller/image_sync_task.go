@@ -152,6 +152,7 @@ func runSyncImageTask(cancel context.CancelFunc, req *http.Request, keys map[str
 		if r := recover(); r != nil {
 			common.SysError(fmt.Sprintf("sync image task %s panic: %v", task.TaskID, r))
 			refundSyncImageCharge(task, capture)
+			recordSyncImageRefundLog(task, capture, fmt.Sprintf("内部错误: %v", r))
 			finishSyncImageTask(task, model.TaskStatusFailure, fmt.Sprintf("内部错误: %v", r), nil)
 		}
 	}()
@@ -171,7 +172,7 @@ func runSyncImageTask(cancel context.CancelFunc, req *http.Request, keys map[str
 	defer common.CleanupBodyStorage(inner)
 
 	startedAt := time.Now()
-	inner.Set(service.ContextKeySettleObserver, capture)
+	registerSyncImageBillingObservers(inner, capture)
 	Relay(inner, types.RelayFormatOpenAIImage)
 
 	respBody := cw.Body()
@@ -203,15 +204,26 @@ func runSyncImageTask(cancel context.CancelFunc, req *http.Request, keys map[str
 	// 内层 Relay 已经按 2xx 结算过；这次却拿不到任何图片地址，用户既没结果
 	// 也不该付钱，先把刚才的实扣原路退回，再把任务落成失败态。
 	refundSyncImageCharge(task, capture)
+	// 结算前就失败（4xx/5xx/524）的单，钱由内层 Relay 静默退回；补一条退款
+	// 日志，用户才能在「使用日志」里看到这笔退回。
+	recordSyncImageRefundLog(task, capture, failReason)
 	finishSyncImageTask(task, model.TaskStatusFailure, failReason, nil)
 }
 
 // syncImageSettleCapture 记录内层 Relay 本次实际结算的额度与上下文。
 // 只在响应体没有可用图片、需要回滚扣费时使用。
 type syncImageSettleCapture struct {
-	mu    sync.Mutex
-	quota int
-	info  *relaycommon.RelayInfo
+	mu     sync.Mutex
+	quota  int
+	info   *relaycommon.RelayInfo
+	refund refundLogCapture
+}
+
+// registerSyncImageBillingObservers 把同一个捕获器同时挂到结算与退款两个钩子上：
+// 结算后判失败要退款，结算前失败要补退款日志，缺一个就会漏账。
+func registerSyncImageBillingObservers(c *gin.Context, capture *syncImageSettleCapture) {
+	c.Set(service.ContextKeySettleObserver, capture)
+	c.Set(service.ContextKeyRefundObserver, capture)
 }
 
 // ObserveSettle 实现 service.SettleObserver。
@@ -232,6 +244,15 @@ func (c *syncImageSettleCapture) take() (int, *relaycommon.RelayInfo) {
 	return quota, info
 }
 
+// ObserveRefund 实现 service.RefundObserver：结算前失败时记录退回的额度。
+func (c *syncImageSettleCapture) ObserveRefund(quota int, info *relaycommon.RelayInfo) {
+	c.refund.ObserveRefund(quota, info)
+}
+
+func (c *syncImageSettleCapture) takeRefund() (int, *relaycommon.RelayInfo) {
+	return c.refund.take()
+}
+
 // refundSyncImageCharge 把「已结算但最终判定失败」的扣费退回。
 //
 // 复用异步任务的退款逻辑（RefundTaskQuota）：退回钱包/订阅与令牌额度、回减
@@ -246,6 +267,15 @@ func refundSyncImageCharge(task *model.Task, capture *syncImageSettleCapture) {
 	if !service.RefundTaskQuota(context.Background(), refundTask, "同步生图响应无可用图片，自动退款") {
 		common.SysError(fmt.Sprintf("sync image task %s refund failed, quota=%d", task.TaskID, quota))
 	}
+}
+
+// recordSyncImageRefundLog 把「结算前失败、已静默退款」的单补进使用日志。
+func recordSyncImageRefundLog(task *model.Task, capture *syncImageSettleCapture, reason string) {
+	quota, info := capture.takeRefund()
+	if task == nil || info == nil || quota <= 0 {
+		return
+	}
+	recordTaskRefundLog(task.TaskID, info, quota, reason)
 }
 
 // syncImageRefundTask 复制一份任务行并补齐退款所需的计费上下文。

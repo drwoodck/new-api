@@ -27,6 +27,18 @@ type SettleObserver interface {
 // ContextKeySettleObserver 是 gin.Context 里存放 SettleObserver 的键。
 const ContextKeySettleObserver = "settle_observer"
 
+// RefundObserver 观察一次「预扣费已退回」的结果。
+//
+// 请求在结算前就失败时，BillingSession.Refund 只把钱退回、不写数据库日志；
+// 任务类请求（同步生图、异步任务提交失败）需要在使用日志里留下一条退款，
+// 才能和失败任务对上账。
+type RefundObserver interface {
+	ObserveRefund(quota int, relayInfo *relaycommon.RelayInfo)
+}
+
+// ContextKeyRefundObserver 是 gin.Context 里存放 RefundObserver 的键。
+const ContextKeyRefundObserver = "refund_observer"
+
 func notifySettleObserver(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, quota int) {
 	if ctx == nil || relayInfo == nil || quota <= 0 {
 		return
@@ -37,6 +49,19 @@ func notifySettleObserver(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, qu
 	}
 	if observer, ok := value.(SettleObserver); ok {
 		observer.ObserveSettle(quota, relayInfo)
+	}
+}
+
+func notifyRefundObserver(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, quota int) {
+	if ctx == nil || relayInfo == nil || quota <= 0 {
+		return
+	}
+	value, ok := ctx.Get(ContextKeyRefundObserver)
+	if !ok {
+		return
+	}
+	if observer, ok := value.(RefundObserver); ok {
+		observer.ObserveRefund(quota, relayInfo)
 	}
 }
 
