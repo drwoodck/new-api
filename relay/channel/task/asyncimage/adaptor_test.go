@@ -202,6 +202,22 @@ func TestResultURLsFromRawCollectsEveryImage(t *testing.T) {
 	assert.Equal(t, []string{"https://a/1.png", "https://a/2.png", "https://a/3.png"}, ResultURLsFromRaw(body))
 }
 
+// muse-image 把图片地址放在 b64_json 里（字段名和内容对不上）。取不到就会被
+// 任务包装器判成失败，而内层 Relay 已经按 2xx 扣过费。
+func TestResultURLsFromRawReadsB64JSON(t *testing.T) {
+	body := []byte(`{"created":1,"data":[{"b64_json":"https://filer2.example/temp/1.png"},{"url":"https://filer2.example/temp/2.png"}]}`)
+	assert.Equal(t, []string{"https://filer2.example/temp/1.png", "https://filer2.example/temp/2.png"}, ResultURLsFromRaw(body))
+
+	wrapped := []byte(`{"status":"completed","result":{"data":[{"b64_json":"data:image/png;base64,AAAA"}]}}`)
+	assert.Equal(t, []string{"data:image/png;base64,AAAA"}, ResultURLsFromRaw(wrapped))
+}
+
+// 真正的 base64 裸数据不能当 URL 写进任务结果。
+func TestResultURLsFromRawIgnoresRawBase64(t *testing.T) {
+	body := []byte(`{"data":[{"b64_json":"iVBORw0KGgoAAAANSUhEUg=="}]}`)
+	assert.Empty(t, ResultURLsFromRaw(body))
+}
+
 func TestRejectMultipleImages(t *testing.T) {
 	assert.Nil(t, rejectMultipleImages(map[string]interface{}{}))
 	assert.Nil(t, rejectMultipleImages(map[string]interface{}{"n": float64(1)}))

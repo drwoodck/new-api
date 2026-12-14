@@ -43,13 +43,15 @@ type taskPayload struct {
 	Result *struct {
 		Type string `json:"type"`
 		Data []struct {
-			URL string `json:"url"`
+			URL     string `json:"url"`
+			B64JSON string `json:"b64_json"`
 		} `json:"data"`
 	} `json:"result"`
 
 	// Top level data: rightapi's finished payload, and toapis' OpenAI-ish alias.
 	Data []struct {
-		URL string `json:"url"`
+		URL     string `json:"url"`
+		B64JSON string `json:"b64_json"`
 	} `json:"data"`
 
 	// rightapi's Gemini protocol result puts the image URL inside text parts.
@@ -128,6 +130,9 @@ func (p *taskPayload) resultURLs() []string {
 	if p.Result != nil {
 		for _, item := range p.Result.Data {
 			add(item.URL)
+			if isImageURLOrDataURI(item.B64JSON) {
+				add(item.B64JSON)
+			}
 		}
 	}
 	if p.GridImageURL != "" {
@@ -135,6 +140,9 @@ func (p *taskPayload) resultURLs() []string {
 	}
 	for _, item := range p.Data {
 		add(item.URL)
+		if isImageURLOrDataURI(item.B64JSON) {
+			add(item.B64JSON)
+		}
 	}
 	for _, item := range p.ImageURLs {
 		add(item)
@@ -145,6 +153,18 @@ func (p *taskPayload) resultURLs() []string {
 		}
 	}
 	return urls
+}
+
+// isImageURLOrDataURI 判断上游塞进 b64_json 的到底是不是可下发的地址。
+//
+// 个别上游（例如 muse-image）把图片 URL 写进 b64_json 而不是 url，字段名和
+// 内容对不上；真正的 base64 裸数据没有前缀，不能当成 URL 写进任务结果，
+// 否则任务表里会塞进几十 KB 的不可用字符串。
+func isImageURLOrDataURI(raw string) bool {
+	raw = strings.TrimSpace(raw)
+	return strings.HasPrefix(raw, "https://") ||
+		strings.HasPrefix(raw, "http://") ||
+		strings.HasPrefix(raw, "data:image/")
 }
 
 func (p *taskPayload) errorMessage() string {

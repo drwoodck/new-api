@@ -15,6 +15,31 @@ const (
 	BillingSourceSubscription = "subscription"
 )
 
+// SettleObserver 观察一次真实结算的结果。
+//
+// 同步生图任务包装器（controller.RelaySyncImageAsTask）先让内层 Relay 完成
+// 标准扣费，再根据响应体判断这单算不算成功；如果判定失败，它必须知道刚才
+// 实际扣了多少才能原路退回。普通中转请求不注册观察者，这里就是空操作。
+type SettleObserver interface {
+	ObserveSettle(quota int, relayInfo *relaycommon.RelayInfo)
+}
+
+// ContextKeySettleObserver 是 gin.Context 里存放 SettleObserver 的键。
+const ContextKeySettleObserver = "settle_observer"
+
+func notifySettleObserver(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, quota int) {
+	if ctx == nil || relayInfo == nil || quota <= 0 {
+		return
+	}
+	value, ok := ctx.Get(ContextKeySettleObserver)
+	if !ok {
+		return
+	}
+	if observer, ok := value.(SettleObserver); ok {
+		observer.ObserveSettle(quota, relayInfo)
+	}
+}
+
 // PreConsumeBilling 根据用户计费偏好创建 BillingSession 并执行预扣费。
 // 会话存储在 relayInfo.Billing 上，供后续 Settle / Refund 使用。
 func PreConsumeBilling(c *gin.Context, preConsumedQuota int, relayInfo *relaycommon.RelayInfo) *types.NewAPIError {
@@ -74,6 +99,7 @@ func SettleBilling(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, actualQuo
 		if err := relayInfo.Billing.Settle(actualQuota); err != nil {
 			return err
 		}
+		notifySettleObserver(ctx, relayInfo, actualQuota)
 
 		// 发送额度通知（订阅计费使用订阅剩余额度）
 		if actualQuota != 0 {
@@ -89,7 +115,12 @@ func SettleBilling(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, actualQuo
 	// 回退：无 BillingSession 时使用旧路径
 	quotaDelta := actualQuota - relayInfo.FinalPreConsumedQuota
 	if quotaDelta != 0 {
-		return PostConsumeQuota(relayInfo, quotaDelta, relayInfo.FinalPreConsumedQuota, true)
+		if err := PostConsumeQuota(relayInfo, quotaDelta, relayInfo.FinalPreConsumedQuota, true); err != nil {
+			return err
+		}
+		if quotaDelta > 0 {
+			notifySettleObserver(ctx, relayInfo, actualQuota)
+		}
 	}
 	return nil
 }

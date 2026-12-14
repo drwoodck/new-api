@@ -102,6 +102,9 @@ func LogTaskConsumption(c *gin.Context, info *relaycommon.RelayInfo) {
 	other["is_task"] = true
 	other["request_path"] = c.Request.URL.Path
 	other["model_price"] = info.PriceData.ModelPrice
+	if info.PublicTaskID != "" {
+		other["task_id"] = info.PublicTaskID
+	}
 	if len(info.PriceData.Materials) > 0 {
 		other["input_materials"] = SanitizeMaterialsForLog(info.PriceData.Materials)
 		other["material_quota"] = info.PriceData.MaterialQuota

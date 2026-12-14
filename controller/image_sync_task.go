@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -18,7 +19,9 @@ import (
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/relay/channel/task/asyncimage"
+	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/QuantumNous/new-api/service"
 
 	"github.com/gin-gonic/gin"
 )
@@ -143,10 +146,12 @@ func handoffKeysForBackground(src map[string]any) map[string]any {
 
 // runSyncImageTask 在后台跑一次标准同步中转,把结果写回任务行。
 func runSyncImageTask(cancel context.CancelFunc, req *http.Request, keys map[string]any, params gin.Params, body []byte, task *model.Task) {
+	capture := &syncImageSettleCapture{}
 	defer cancel() // 这一单结束(含 panic)就释放后台 context,别让 deadline 计时器空转
 	defer func() {
 		if r := recover(); r != nil {
 			common.SysError(fmt.Sprintf("sync image task %s panic: %v", task.TaskID, r))
+			refundSyncImageCharge(task, capture)
 			finishSyncImageTask(task, model.TaskStatusFailure, fmt.Sprintf("内部错误: %v", r), nil)
 		}
 	}()
@@ -166,6 +171,7 @@ func runSyncImageTask(cancel context.CancelFunc, req *http.Request, keys map[str
 	defer common.CleanupBodyStorage(inner)
 
 	startedAt := time.Now()
+	inner.Set(service.ContextKeySettleObserver, capture)
 	Relay(inner, types.RelayFormatOpenAIImage)
 
 	respBody := cw.Body()
@@ -194,7 +200,73 @@ func runSyncImageTask(cancel context.CancelFunc, req *http.Request, keys map[str
 		finishSyncImageTask(task, model.TaskStatusSuccess, "", urls)
 		return
 	}
+	// 内层 Relay 已经按 2xx 结算过；这次却拿不到任何图片地址，用户既没结果
+	// 也不该付钱，先把刚才的实扣原路退回，再把任务落成失败态。
+	refundSyncImageCharge(task, capture)
 	finishSyncImageTask(task, model.TaskStatusFailure, failReason, nil)
+}
+
+// syncImageSettleCapture 记录内层 Relay 本次实际结算的额度与上下文。
+// 只在响应体没有可用图片、需要回滚扣费时使用。
+type syncImageSettleCapture struct {
+	mu    sync.Mutex
+	quota int
+	info  *relaycommon.RelayInfo
+}
+
+// ObserveSettle 实现 service.SettleObserver。
+func (c *syncImageSettleCapture) ObserveSettle(quota int, info *relaycommon.RelayInfo) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.quota = quota
+	c.info = info
+}
+
+func (c *syncImageSettleCapture) settled() (int, *relaycommon.RelayInfo) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.quota, c.info
+}
+
+// refundSyncImageCharge 把「已结算但最终判定失败」的扣费退回。
+//
+// 复用异步任务的退款逻辑（RefundTaskQuota）：退回钱包/订阅与令牌额度、回减
+// 用户和渠道用量，并写一条带 task_id 的退款日志，让用户在使用日志里能看到
+// 这笔退回。
+func refundSyncImageCharge(task *model.Task, capture *syncImageSettleCapture) {
+	quota, info := capture.settled()
+	if task == nil || info == nil || quota <= 0 {
+		return
+	}
+	refundTask := syncImageRefundTask(task, info, quota)
+	if !service.RefundTaskQuota(context.Background(), refundTask, "同步生图响应无可用图片，自动退款") {
+		common.SysError(fmt.Sprintf("sync image task %s refund failed, quota=%d", task.TaskID, quota))
+	}
+}
+
+// syncImageRefundTask 复制一份任务行并补齐退款所需的计费上下文。
+//
+// 同步生图任务建行时没有 token/billing_source（扣费发生在外层包装器看不到的
+// 内层 Relay 里），这里从结算上下文补上，退款才能同时退回令牌额度并走对
+// 钱包/订阅两种资金来源。
+func syncImageRefundTask(task *model.Task, info *relaycommon.RelayInfo, quota int) *model.Task {
+	refund := *task
+	refund.Quota = quota
+	refund.PrivateData.TokenId = info.TokenId
+	refund.PrivateData.BillingSource = info.BillingSource
+	refund.PrivateData.SubscriptionId = info.SubscriptionId
+	if info.UsingGroup != "" {
+		refund.Group = info.UsingGroup
+	}
+	if refund.PrivateData.BillingContext == nil {
+		refund.PrivateData.BillingContext = &model.TaskBillingContext{
+			ModelPrice:      info.PriceData.ModelPrice,
+			GroupRatio:      info.PriceData.GroupRatioInfo.GroupRatio,
+			OriginModelName: info.OriginModelName,
+			OtherRatios:     info.PriceData.OtherRatios(),
+		}
+	}
+	return &refund
 }
 
 // truncateForLog 截断失败原因,避免一整段 HTML 错误页把日志行撑爆。
